@@ -54,7 +54,7 @@ Ensure you have `CMake` (3.15+), OpenMP support, and a modern C++17 compiler (`G
 rm -rf build # if present
 cmake -S . -B build
 cmake --build build
-./3D_renderer
+./build/PuShadow
 ```
 
 *(Note: On Linux, `tinyfiledialogs` uses `zenity` or `kdialog` at runtime for the native `.obj` file picker.)*
@@ -62,11 +62,12 @@ cmake --build build
 #### Windows (PowerShell / MinGW)
 
 ```powershell
-Remove-Item -Recurse -Force build #if present
-cmake -G "MinGW Makefiles" -B build
-cmake --build build
-.\3D_renderer.exe
+git submodule update --init --recursive
+cmake -S . -B build-windows -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build-windows --parallel
 ```
+
+The build produces `build-windows/PuShadow.exe` and places a copy and a `PuShadow.lnk` shortcut on your Windows Desktop. Set `-DCUSTOM_OUTPUT_DIR="C:/path/to/folder"` during configuration to publish both files to a different folder.
 
 ---
 
@@ -98,7 +99,7 @@ SceneObject::CreateCube("My Cube", 2.0f, 0x00AEFF)
     .setName("hey, a new name!");
 ```
 
-> Engine constants you can tweak at the top of `src/3D_renderer.cpp`:
+> Engine constants you can tweak at the top of `src/PuShadow.cpp`:
 
 ```cpp
 // fps & resolution tweaks

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PuShadow
+Exec=@CUSTOM_OUTPUT_DIR@/PuShadow
+Icon=@USER_HOME@/.local/share/icons/PuShadow.png
+Terminal=false
+Categories=Graphics;

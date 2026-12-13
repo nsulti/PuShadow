@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=3D Renderer
-Exec=@CUSTOM_OUTPUT_DIR@/3D_renderer
-Icon=@USER_HOME@/.local/share/icons/3D_renderer.png
-Terminal=false
-Categories=Graphics;

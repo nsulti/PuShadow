@@ -71,6 +71,13 @@ cmake -S . -B build-windows -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-windows --parallel
 ```
 
+**Alternatively**: If you want older versions to build and compile, run:
+```git
+git clone --branch (Version here) --recurse-submodules https://github.com/nsulti/PuShadow
+```
+Be aware, that in older versions, there are no desktop links, and it'll create inside the cloned folder. Also, it'll be "3D_Renderer", not PuShadow.
+
+
 The build produces `build-windows/PuShadow.exe` and places a copy and a `PuShadow.lnk` shortcut on your Windows Desktop. Set `-DCUSTOM_OUTPUT_DIR="C:/path/to/folder"` during configuration to publish both files to a different folder.
 
 ---

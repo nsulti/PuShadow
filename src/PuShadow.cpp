@@ -1427,7 +1427,7 @@ int main() {
 
   SceneContext ctx;
 
-  struct mfb_window *window = mfb_open("Nsulti's 3D Renderer", WIDTH, HEIGHT);
+  struct mfb_window *window = mfb_open("PuShadow", WIDTH, HEIGHT);
   if (!window) {
     std::cerr << "Окно не было открыто. :(";
     return 1;
@@ -1467,7 +1467,7 @@ int main() {
   // идем дальше
   mfb_set_user_data(window, &ctx);
 
-  mfb_set_target_fps(24);
+  mfb_set_target_fps(60);
   mfb_set_keyboard_callback(window, SceneContext::readkeys);
   mfb_set_mouse_move_callback(window, SceneContext::onMouseMove);
   mfb_set_mouse_scroll_callback(window, SceneContext::onMouseScroll);
@@ -1500,7 +1500,7 @@ int main() {
 
   while (true) {
     // still imgui
-    io.DeltaTime = 1.0f / 24.0f;
+    io.DeltaTime = 1.0f / 60.0f;
     bool Screenshot = false;
 
     if (ctx.showUI) {

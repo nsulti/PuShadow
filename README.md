@@ -16,6 +16,7 @@ The project features dynamic 3D rotations, perspective projection, scanline rast
 6. **Clean PNG Export**: One-click timestamped PNG rendering ('stb_image_write') that captures the pure 3D viewport without UI clutter.
 7. **Executable files**: Creates an executable on your desktop you can move around.
 8. **Optimisation**: Skipping offscreen parts, the FPS boosts. By a lot. Removed hard-coded FPS, and added an accurate FPS counter.
+9. ~~An Android version! For all artists who are unable to use a PC where they want to draw.~~ (In the future).
 
 ---
 
@@ -70,15 +71,22 @@ git submodule update --init --recursive
 cmake -S . -B build-windows -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-windows --parallel
 ```
+The build produces `build-windows/PuShadow.exe` and places a copy and a `PuShadow.lnk` shortcut on your Windows Desktop. Set `-DCUSTOM_OUTPUT_DIR="C:/path/to/folder"` during configuration to publish both files to a different folder. After installation, feel free to remove the cloned folder.
 
+<details> <summary><b>Old versions.</b></summary>
+    
 **Alternatively**: If you want older versions to build and compile, run:
+
 ```git
 git clone --branch (Version here) --recurse-submodules https://github.com/nsulti/PuShadow
 ```
+Then the other installations commands, minus git submodule update.
+
 Be aware, that in older versions, there are no desktop links, and it'll create inside the cloned folder. Also, it'll be "3D_Renderer", not PuShadow.
 
+</details>
 
-The build produces `build-windows/PuShadow.exe` and places a copy and a `PuShadow.lnk` shortcut on your Windows Desktop. Set `-DCUSTOM_OUTPUT_DIR="C:/path/to/folder"` during configuration to publish both files to a different folder.
+
 
 ---
 
@@ -128,20 +136,6 @@ const int SHADOW_MAP_SIZE = 1024;      // shadow map resolution. oof cpu its gon
 int dot_wireframe_color = 0x000000;    // edge outlines and floor grid lines
 int floor_shadow_color = 0x505050;     // projected ground shadows
 ```
-
----
-
-### 🌋 Future Roadmap
-
-✅ Integration of a software **Z-Buffer** (Depth Buffer) for complex overlapping geometry.
-
-✅ Native `.obj` file parsing with automatic normalization, grounding, and OS file picker.
-
-✅ Multi-threaded rasterizer and UI compositing via **OpenMP**.
-
-✅ Full **Dear ImGui** scene editor with live transforms, primitives, and PNG screenshot export.
-
-### The roadmap has been completed! 🎆
 
 ---
 

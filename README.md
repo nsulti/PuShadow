@@ -14,6 +14,8 @@ The project features dynamic 3D rotations, perspective projection, scanline rast
 4. **Interactive Scene Editor (Dear ImGui)**: Spawn primitives (`Box`, `Cube`, `Sphere`, `Cylinder`, `Pyramid`), load external `.obj` models via native OS file dialogs (`tinyfiledialogs`), adjust transforms/colors/FOV/sun angles, and toggle grid or outlines in real time.
 5. **Lightweight Framebuffer**: Utilizes `MiniFB` only as a fast, cross-platform bridge to display the image.
 6. **Clean PNG Export**: One-click timestamped PNG rendering ('stb_image_write') that captures the pure 3D viewport without UI clutter.
+7. **Executable files**: Creates an executable on your desktop you can move around.
+8. **Optimisation**: Skipping offscreen parts, the FPS boosts. By a lot. Removed hard-coded FPS, and added an accurate FPS counter.
 
 ---
 
@@ -51,10 +53,10 @@ Ensure you have `CMake` (3.15+), OpenMP support, and a modern C++17 compiler (`G
 #### Linux
 
 ```bash
-rm -rf build # if present
+git submodule update --init --recursive
 cmake -S . -B build
 cmake --build build
-./build/PuShadow
+
 ```
 
 *(Note: On Linux, `tinyfiledialogs` uses `zenity` or `kdialog` at runtime for the native `.obj` file picker.)*
@@ -103,8 +105,8 @@ SceneObject::CreateCube("My Cube", 2.0f, 0x00AEFF)
 
 ```cpp
 // fps & resolution tweaks
-mfb_set_target_fps(24);                // target frame rate cap. poor cpu 
 const int WIDTH = 1280, HEIGHT = 960;  // internal framebuffer resolution. the renderer should scale with changes
+// the fps does strive to be 60.0f, but of course, it can go higher.
 
 // lighting
 const float ambient = 0.3f;            // base brightness in shadows (0.0 = pitch black)
@@ -140,7 +142,7 @@ This project is licensed under the **GNU GPLv3** — free to fork, hack, break, 
 
 > *Note from the author:* Designed to be deeply analyzed by anyone wishing to build their own custom shapes or fall down the rabbit hole of 3D computer graphics algorithms. 📐✨
 
-### ⚡ UI & Render Screenshots
+### ⚡ UI & Render Screenshots (before update, the new version includes FPS. But I'm too lazy to update the screenshots...So there's that.)
 
 <img width="1274" height="948" alt="image_37da6771dd49721c" src="https://github.com/user-attachments/assets/6b632f8e-8864-4e54-bb50-79031d08f640" />
 
@@ -161,17 +163,3 @@ This project is licensed under the **GNU GPLv3** — free to fork, hack, break, 
 <img width="956" height="720" alt="pusheen" src="https://github.com/user-attachments/assets/2c2254e0-5d3a-4369-8c64-ceea7502b1b5" />
 
 <sub> phat pusheene </sub>
-
-<details>
-<summary> 👴 Old performance (for those who stayed)</summary>
-
-Только 1 ядро! / One core only!
-
-Arch Linux (i5-12450H)
-<img width="1920" height="1080" alt="output" src="https://github.com/user-attachments/assets/edc7a0a6-331b-4a41-a447-a0a2033276f8" />
-(Max: ~16% CPU)
-
-Windows 11 (Ryzen 5 5000U) (GIF heavily compresses the quality; it's actually much smoother, trust.)
-<img width="960" height="541" alt="win11_output" src="https://github.com/user-attachments/assets/0c481ad6-947d-43ba-a4db-1b9436607b53" />
-(Max ~5% CPU)
-</details>

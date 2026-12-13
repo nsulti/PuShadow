@@ -47,8 +47,6 @@ struct Vector3D {
   float light = 0.0f;
   float inv_w = 0.0f;
 
-  float ndotl = 0.0f;
-
   float lsx = 0.0f, lsy = 0.0f, lsz = 1.0f;
 
   Vector3D operator+(const Vector3D &other) const {
@@ -98,6 +96,16 @@ struct Edge {
 };
 
 // задаем структуру матрицы
+struct Matrix_3x3 {
+  float m[9];
+
+  Vector3D operator*(const Vector3D &v) const {
+    return {m[0] * v.x + m[1] * v.y + m[2] * v.z,
+            m[3] * v.x + m[4] * v.y + m[5] * v.z,
+            m[6] * v.x + m[7] * v.y + m[8] * v.z};
+  }
+};
+
 struct Matrix_4x4 {
   float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
@@ -128,32 +136,22 @@ struct Matrix_4x4 {
     return Vector3D{x_out, y_out, z_out, 0.0f, 1.0f};
   }
 
-  Vector3D transform_normal(const Vector3D &v) const {
+  Matrix_3x3 normal_matrix() const {
     float a = m[0], b = m[1], c = m[2];
     float d = m[4], e = m[5], f = m[6];
     float g = m[8], h = m[9], i = m[10];
 
-    float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-
-    if (std::abs(det) < 1e-8f) {
-      return Vector3D{0.0f, 0.0f, 0.0f};
-    }
+    Matrix_3x3 result{{e * i - f * h, f * g - d * i, d * h - e * g,
+                       c * h - b * i, a * i - c * g, b * g - a * h,
+                       b * f - c * e, c * d - a * f, a * e - b * d}};
+    float det = a * result.m[0] + b * result.m[1] + c * result.m[2];
+    if (std::abs(det) < 1e-8f)
+      return {};
 
     float invDet = 1.0f / det;
-
-    float x_out = ((e * i - f * h) * v.x + (f * g - d * i) * v.y +
-                   (d * h - e * g) * v.z) *
-                  invDet;
-
-    float y_out = ((c * h - b * i) * v.x + (a * i - c * g) * v.y +
-                   (b * g - a * h) * v.z) *
-                  invDet;
-
-    float z_out = ((b * f - c * e) * v.x + (c * d - a * f) * v.y +
-                   (a * e - b * d) * v.z) *
-                  invDet;
-
-    return Vector3D{x_out, y_out, z_out};
+    for (float &cofactor : result.m)
+      cofactor *= invDet;
+    return result;
   }
 
   Vector4 multVec4(const Vector3D &v) const {
@@ -801,9 +799,6 @@ std::vector<float> right_lsy(HEIGHT, 0.0f);
 std::vector<float> left_lsz(HEIGHT, 1.0f);
 std::vector<float> right_lsz(HEIGHT, 1.0f);
 
-std::vector<float> left_ndotl(HEIGHT, 1.0f);
-std::vector<float> right_ndotl(HEIGHT, 1.0f);
-
 const int SHADOW_MAP_SIZE = 1024;
 std::vector<float> shadow_map(SHADOW_MAP_SIZE *SHADOW_MAP_SIZE, 1.0e9f);
 
@@ -820,14 +815,41 @@ void draw_line(const Vector3D *dot1, const Vector3D *dot2,
   int x1 = (int)((dot2->x + 1.0f) * 0.5f * WIDTH);
   int y1 = (int)((1.0f - dot2->y) * 0.5f * HEIGHT);
 
+  if (std::max(x0, x1) < 0 || std::min(x0, x1) >= WIDTH ||
+      std::max(y0, y1) < 0 || std::min(y0, y1) >= HEIGHT)
+    return;
+
   int dx = std::abs(x1 - x0);
   int dy = std::abs(y1 - y0);
   int sx = (x0 < x1) ? 1 : -1;
   int sy = (y0 < y1) ? 1 : -1;
   int err = dx - dy;
 
-  int total_steps = std::max(dx, dy);
-  int step = 0;
+  const bool x_major = dx >= dy;
+  const int major_start = x_major ? x0 : y0;
+  const int major_sign = x_major ? sx : sy;
+  const int major_limit = x_major ? WIDTH : HEIGHT;
+  const int total_steps = std::max(dx, dy);
+  int step = std::max(0, major_sign > 0 ? -major_start
+                                        : major_start - (major_limit - 1));
+  const int last_step =
+      std::min(total_steps,
+               major_sign > 0 ? major_limit - 1 - major_start : major_start);
+  if (step > last_step)
+    return;
+
+  if (step > 0) {
+    const int minor = std::min(dx, dy);
+    const int minor_steps =
+        (static_cast<long long>(step) * minor + (total_steps - 1) / 2) /
+        total_steps;
+    const int x_steps = x_major ? step : minor_steps;
+    const int y_steps = x_major ? minor_steps : step;
+    x0 += sx * x_steps;
+    y0 += sy * y_steps;
+    err += static_cast<long long>(y_steps) * dx -
+           static_cast<long long>(x_steps) * dy;
+  }
 
   while (true) {
 
@@ -846,7 +868,7 @@ void draw_line(const Vector3D *dot1, const Vector3D *dot2,
       }
     }
 
-    if (x0 == x1 && y0 == y1) {
+    if (step == last_step) {
       break;
     }
 
@@ -947,6 +969,7 @@ void rasterize_shadow_triangle(const Vector3D *a, const Vector3D *b,
 
   if (std::abs(area) < 1e-8f)
     return;
+  const float inv_area = 1.0f / area;
 
   int minX = std::max(0, (int)std::floor(std::min({x1, x2, x3})));
 
@@ -961,16 +984,18 @@ void rasterize_shadow_triangle(const Vector3D *a, const Vector3D *b,
   if (minX > maxX || minY > maxY)
     return;
 
-#pragma omp parallel for if (maxY - minY > 32)
+#pragma omp parallel for if (maxY - minY >= 32 &&                              \
+                                 (maxY - minY + 1) * (maxX - minX + 1) >=      \
+                                         65536)
   for (int y = minY; y <= maxY; y++) {
     for (int x = minX; x <= maxX; x++) {
 
       float px = x + 0.5f;
       float py = y + 0.5f;
 
-      float w1 = ((x2 - px) * (y3 - py) - (y2 - py) * (x3 - px)) / area;
+      float w1 = ((x2 - px) * (y3 - py) - (y2 - py) * (x3 - px)) * inv_area;
 
-      float w2 = ((x3 - px) * (y1 - py) - (y3 - py) * (x1 - px)) / area;
+      float w2 = ((x3 - px) * (y1 - py) - (y3 - py) * (x1 - px)) * inv_area;
 
       float w3 = 1.0f - w1 - w2;
 
@@ -994,6 +1019,7 @@ void rasterize_shadow_triangle(const Vector3D *a, const Vector3D *b,
 }
 
 // применим алгоритм брезенхема для анализа где закрашивать
+template <bool useShadowMap>
 void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
   int x0 = (int)((dot1->x + 1.0f) * 0.5f * WIDTH);
   int y0 = (int)((1.0f - dot1->y) * 0.5f * HEIGHT);
@@ -1010,29 +1036,19 @@ void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
   // будем считать свет по процентам
   int y_total_steps = std::abs(y1 - y0);
   int y_count = 0;
+  const float inv_steps = y_total_steps > 0 ? 1.0f / y_total_steps : 0.0f;
+  const float w1 = dot1->inv_w, w2 = dot2->inv_w;
+  const float l1 = dot1->light * w1, dl = dot2->light * w2 - l1;
+  const float lx1 = dot1->lsx * w1, dlx = dot2->lsx * w2 - lx1;
+  const float ly1 = dot1->lsy * w1, dly = dot2->lsy * w2 - ly1;
+  const float lz1 = dot1->lsz * w1, dlz = dot2->lsz * w2 - lz1;
 
   while (true) {
     if ((unsigned int)y0 < HEIGHT) {
-      float t = (y_total_steps > 0) ? (y_count / (float)y_total_steps) : 0.0f;
-      float l1 = dot1->light * dot1->inv_w;
-      float l2 = dot2->light * dot2->inv_w;
-      float current_light = l1 + (l2 - l1) * t;
+      float t = y_count * inv_steps;
+      float current_light = l1 + dl * t;
       float current_z = dot1->z + (dot2->z - dot1->z) * t;
-      float current_inv_w = dot1->inv_w + (dot2->inv_w - dot1->inv_w) * t;
-
-      float n1 = dot1->ndotl * dot1->inv_w;
-      float n2 = dot2->ndotl * dot2->inv_w;
-      float cur_ndotl = n1 + (n2 - n1) * t;
-
-      float lx1 = dot1->lsx * dot1->inv_w;
-      float lx2 = dot2->lsx * dot2->inv_w;
-      float ly1 = dot1->lsy * dot1->inv_w;
-      float ly2 = dot2->lsy * dot2->inv_w;
-      float lz1 = dot1->lsz * dot1->inv_w;
-      float lz2 = dot2->lsz * dot2->inv_w;
-      float cur_lsx = lx1 + (lx2 - lx1) * t;
-      float cur_lsy = ly1 + (ly2 - ly1) * t;
-      float cur_lsz = lz1 + (lz2 - lz1) * t;
+      float current_inv_w = w1 + (w2 - w1) * t;
 
       if (x0 < left_x[y0]) {
         left_x[y0] = x0;
@@ -1040,11 +1056,11 @@ void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
         left_z[y0] = current_z;
         left_inv_w[y0] = current_inv_w;
 
-        left_lsx[y0] = cur_lsx;
-        left_lsy[y0] = cur_lsy;
-        left_lsz[y0] = cur_lsz;
-
-        left_ndotl[y0] = cur_ndotl;
+        if constexpr (useShadowMap) {
+          left_lsx[y0] = lx1 + dlx * t;
+          left_lsy[y0] = ly1 + dly * t;
+          left_lsz[y0] = lz1 + dlz * t;
+        }
       }
       if (x0 > right_x[y0]) {
         right_x[y0] = x0;
@@ -1052,11 +1068,11 @@ void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
         right_z[y0] = current_z;
         right_inv_w[y0] = current_inv_w;
 
-        right_lsx[y0] = cur_lsx;
-        right_lsy[y0] = cur_lsy;
-        right_lsz[y0] = cur_lsz;
-
-        right_ndotl[y0] = cur_ndotl;
+        if constexpr (useShadowMap) {
+          right_lsx[y0] = lx1 + dlx * t;
+          right_lsy[y0] = ly1 + dly * t;
+          right_lsz[y0] = lz1 + dlz * t;
+        }
       }
     }
 
@@ -1082,46 +1098,37 @@ void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
 // идя сверху вниз он для каждого у пишет начальный х, меняя его при
 // необходимости, и пишет конечный у переводим координаты в пиксели на экране и
 // проходим по полученным координатам
+template <bool useShadowMap>
 void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
                    std::vector<int> &buffer, std::vector<float> &z_buffer,
-                   int color, bool useShadowMap = true,
-                   float shadowBias = -1.0f) {
+                   int color, float shadowBias = 0.0f) {
 
   int screen_y1 = (int)((1.0f - d1->y) * 0.5f * HEIGHT);
   int screen_y2 = (int)((1.0f - d2->y) * 0.5f * HEIGHT);
   int screen_y3 = (int)((1.0f - d3->y) * 0.5f * HEIGHT);
 
+  int screen_x1 = (int)((d1->x + 1.0f) * 0.5f * WIDTH);
+  int screen_x2 = (int)((d2->x + 1.0f) * 0.5f * WIDTH);
+  int screen_x3 = (int)((d3->x + 1.0f) * 0.5f * WIDTH);
+
+  int min_x = std::max(0, std::min({screen_x1, screen_x2, screen_x3}));
+  int max_x = std::min(WIDTH - 1, std::max({screen_x1, screen_x2, screen_x3}));
   int min_y = std::max(0, std::min({screen_y1, screen_y2, screen_y3}));
   int max_y = std::min(HEIGHT - 1, std::max({screen_y1, screen_y2, screen_y3}));
-  if (min_y > max_y)
+  if (min_x > max_x || min_y > max_y)
     return;
 
   std::fill(left_x.begin() + min_y, left_x.begin() + max_y + 1, 99999);
   std::fill(right_x.begin() + min_y, right_x.begin() + max_y + 1, -99999);
-  std::fill(left_light.begin() + min_y, left_light.begin() + max_y + 1, 0.0f);
-  std::fill(right_light.begin() + min_y, right_light.begin() + max_y + 1, 0.0f);
-  std::fill(left_z.begin() + min_y, left_z.begin() + max_y + 1, 1.0f);
-  std::fill(right_z.begin() + min_y, right_z.begin() + max_y + 1, 1.0f);
-  std::fill(left_inv_w.begin() + min_y, left_inv_w.begin() + max_y + 1, 1.0f);
-  std::fill(right_inv_w.begin() + min_y, right_inv_w.begin() + max_y + 1, 1.0f);
-
-  std::fill(left_lsx.begin() + min_y, left_lsx.begin() + max_y + 1, 0.0f);
-  std::fill(right_lsx.begin() + min_y, right_lsx.begin() + max_y + 1, 0.0f);
-  std::fill(left_lsy.begin() + min_y, left_lsy.begin() + max_y + 1, 0.0f);
-  std::fill(right_lsy.begin() + min_y, right_lsy.begin() + max_y + 1, 0.0f);
-  std::fill(left_lsz.begin() + min_y, left_lsz.begin() + max_y + 1, 1.0f);
-  std::fill(right_lsz.begin() + min_y, right_lsz.begin() + max_y + 1, 1.0f);
-
-  std::fill(left_ndotl.begin() + min_y, left_ndotl.begin() + max_y + 1, 1.0f);
-  std::fill(right_ndotl.begin() + min_y, right_ndotl.begin() + max_y + 1, 1.0f);
-
-  analyze_line(d1, d2);
-  analyze_line(d1, d3);
-  analyze_line(d2, d3);
+  analyze_line<useShadowMap>(d1, d2);
+  analyze_line<useShadowMap>(d1, d3);
+  analyze_line<useShadowMap>(d2, d3);
 
   const Color baseColor = Color::FromHex(color);
 
-#pragma omp parallel for if (max_y - min_y > 32)
+#pragma omp parallel for if (max_y - min_y >= 32 &&                            \
+                                 (max_y - min_y + 1) * (max_x - min_x + 1) >=  \
+                                         65536)
   for (int y = min_y; y <= max_y; y++) {
     int x_start = left_x[y];
     int x_end = right_x[y];
@@ -1129,39 +1136,30 @@ void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
     if (x_start > x_end || x_start == 99999)
       continue;
 
-    float width = (float)std::max(1, x_end - x_start);
-    float light_delta = (right_light[y] - left_light[y]) / width;
-    float z_delta = (right_z[y] - left_z[y]) / width;
-    float inv_w_delta = (right_inv_w[y] - left_inv_w[y]) / width;
-
-    float lsx_delta = (right_lsx[y] - left_lsx[y]) / width;
-    float lsy_delta = (right_lsy[y] - left_lsy[y]) / width;
-    float lsz_delta = (right_lsz[y] - left_lsz[y]) / width;
-
-    float current_z = left_z[y];
-    float current_inv_w = left_inv_w[y];
-    float current_light = left_light[y];
-
-    float cur_lsx = left_lsx[y];
-    float cur_lsy = left_lsy[y];
-    float cur_lsz = left_lsz[y];
-
-    float ndotl_delta = (right_ndotl[y] - left_ndotl[y]) / width;
-    float cur_ndotl = left_ndotl[y];
-
     int render_start = std::max(0, x_start);
     int render_end = std::min(WIDTH - 1, x_end);
+    if (render_start > render_end)
+      continue;
 
-    if (x_start < 0) {
-      current_light += light_delta * (-x_start);
-      current_z += z_delta * (-x_start);
-      current_inv_w += inv_w_delta * (-x_start);
+    float inv_width = 1.0f / std::max(1, x_end - x_start);
+    float light_delta = (right_light[y] - left_light[y]) * inv_width;
+    float z_delta = (right_z[y] - left_z[y]) * inv_width;
+    float inv_w_delta = (right_inv_w[y] - left_inv_w[y]) * inv_width;
 
-      cur_lsx += lsx_delta * (-x_start);
-      cur_lsy += lsy_delta * (-x_start);
-      cur_lsz += lsz_delta * (-x_start);
+    float offset = render_start - x_start;
+    float current_z = left_z[y] + z_delta * offset;
+    float current_inv_w = left_inv_w[y] + inv_w_delta * offset;
+    float current_light = left_light[y] + light_delta * offset;
 
-      cur_ndotl += ndotl_delta * (-x_start);
+    float lsx_delta = 0.0f, lsy_delta = 0.0f, lsz_delta = 0.0f;
+    float cur_lsx = 0.0f, cur_lsy = 0.0f, cur_lsz = 0.0f;
+    if constexpr (useShadowMap) {
+      lsx_delta = (right_lsx[y] - left_lsx[y]) * inv_width;
+      lsy_delta = (right_lsy[y] - left_lsy[y]) * inv_width;
+      lsz_delta = (right_lsz[y] - left_lsz[y]) * inv_width;
+      cur_lsx = left_lsx[y] + lsx_delta * offset;
+      cur_lsy = left_lsy[y] + lsy_delta * offset;
+      cur_lsz = left_lsz[y] + lsz_delta * offset;
     }
 
     int row_offset = y * WIDTH;
@@ -1171,60 +1169,42 @@ void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
       if (current_z < z_buffer[idx]) {
         z_buffer[idx] = current_z;
 
+        const float w = 1.0f / current_inv_w;
         float shadow_factor = 1.0f;
-        if (useShadowMap) {
-          float wx = cur_lsx / current_inv_w;
-          float wy = cur_lsy / current_inv_w;
-          float wz = cur_lsz / current_inv_w;
+        if constexpr (useShadowMap) {
+          float wx = cur_lsx * w;
+          float wy = cur_lsy * w;
+          float wz = cur_lsz * w;
 
-          float shadow_x = wx - 0.5f;
-          float shadow_y = wy - 0.5f;
-
-          int center_x = (int)std::floor(shadow_x + 0.5f);
-          int center_y = (int)std::floor(shadow_y + 0.5f);
-
-          if (center_x >= 1 && center_y >= 1 &&
-              center_x + 1 < SHADOW_MAP_SIZE &&
-              center_y + 1 < SHADOW_MAP_SIZE && wz > 0.0f) {
-
-            float ndotl = std::clamp(cur_ndotl / current_inv_w, 0.0f, 1.0f);
-
-            const float bias =
-                (shadowBias >= 0.0f)
-                    ? shadowBias
-                    : std::clamp(0.0005f + 0.003f * (1.0f - ndotl), 0.0005f,
-                                 0.0035f);
-            float shadow = 0.0f;
-
+          if (wx >= 1.0f && wy >= 1.0f && wx < SHADOW_MAP_SIZE - 1 &&
+              wy < SHADOW_MAP_SIZE - 1 && wz > 0.0f) {
+            int center_x = static_cast<int>(wx);
+            int center_y = static_cast<int>(wy);
+            int occluded = 0;
             for (int dy = -1; dy <= 1; dy++) {
-              for (int dx = -1; dx <= 1; dx++) {
-                int px = center_x + dx;
-                int py = center_y + dy;
-
-                float stored = shadow_map[py * SHADOW_MAP_SIZE + px];
-
-                if (wz > stored + bias) {
-                  shadow += 1.0f / 9.0f;
-                }
-              }
+              const float *samples = shadow_map.data() +
+                                     (center_y + dy) * SHADOW_MAP_SIZE +
+                                     center_x;
+              occluded += (wz > samples[-1] + shadowBias);
+              occluded += (wz > samples[0] + shadowBias);
+              occluded += (wz > samples[1] + shadowBias);
             }
-
-            shadow_factor = 1.0f - 0.35f * shadow;
+            shadow_factor = 1.0f - (0.35f / 9.0f) * occluded;
           }
         }
 
-        float l = std::clamp(current_light / current_inv_w, 0.1f, 1.0f) *
-                  shadow_factor;
+        float l = std::clamp(current_light * w, 0.1f, 1.0f) * shadow_factor;
         buffer[idx] = baseColor.Saturate(l).ToHex();
       }
       current_light += light_delta;
       current_z += z_delta;
       current_inv_w += inv_w_delta;
 
-      cur_lsx += lsx_delta;
-      cur_lsy += lsy_delta;
-      cur_lsz += lsz_delta;
-      cur_ndotl += ndotl_delta;
+      if constexpr (useShadowMap) {
+        cur_lsx += lsx_delta;
+        cur_lsy += lsy_delta;
+        cur_lsz += lsz_delta;
+      }
     }
   }
 }
@@ -1331,7 +1311,9 @@ void renderImGuiToBuffer(ImDrawData *draw_data, std::vector<int> &buffer,
         unpack(v1.col, r1, g1, b1, a1);
         unpack(v2.col, r2, g2, b2, a2);
 
-#pragma omp parallel for if (max_y - min_y > 16)
+#pragma omp parallel for if (max_y - min_y >= 32 &&                            \
+                                 (max_y - min_y + 1) * (max_x - min_x + 1) >=  \
+                                         65536)
         for (int y = min_y; y <= max_y; y++) {
           for (int x = min_x; x <= max_x; x++) {
             float px = x + 0.5f;
@@ -1495,12 +1477,15 @@ int main() {
   std::vector<Vector3D> screen_verts;
   std::vector<Vector3D> world_verts;
   std::vector<Vector3D> shadow_screen_verts;
-
-  Vector3D lightPos{5.0f, 8.0f, 5.0f};
+  std::vector<Vector3D> light_verts;
+  auto lastFrame = std::chrono::steady_clock::now();
 
   while (true) {
     // still imgui
-    io.DeltaTime = 1.0f / 60.0f;
+    const auto now = std::chrono::steady_clock::now();
+    io.DeltaTime = std::max(
+        1.0e-6f, std::chrono::duration<float>(now - lastFrame).count());
+    lastFrame = now;
     bool Screenshot = false;
 
     if (ctx.showUI) {
@@ -1522,10 +1507,8 @@ int main() {
       if (ImGui::SliderAngle("Sun Yaw", &ctx.light.yaw, -180.0f, 180.0f)) {
         ctx.shadowMapDirty = true;
       }
-      if (ImGui::SliderFloat("Focal length (FOV)", &FOV_degrees, 25.0f, 120.0f,
-                             "%.0f deg")) {
-        ctx.shadowMapDirty = true;
-      }
+      ImGui::SliderFloat("Field of View", &FOV_degrees, 25.0f, 120.0f,
+                         "%.0f deg");
       float bgRgb[3];
       Color::FromHex(background_color).ToFloat3(bgRgb);
       if (ImGui::ColorEdit3("Background", bgRgb)) {
@@ -1737,22 +1720,15 @@ int main() {
         const Mesh &mesh = obj.getMesh();
         Matrix_4x4 model = obj.getModelMatrix();
 
-        for (size_t i = 0; i < mesh.faces.size(); i++) {
-          const Triangle &tri = mesh.faces[i];
+        const Matrix_4x4 lightMVP = lightVP * model;
+        const size_t vertCount = mesh.vertices.size();
+        light_verts.resize(vertCount);
+        for (size_t i = 0; i < vertCount; i++)
+          light_verts[i] = lightMVP * mesh.vertices[i];
 
-          Vector3D v1 = lightVP * (model * mesh.vertices[tri.v1]);
-          Vector3D v2 = lightVP * (model * mesh.vertices[tri.v2]);
-          Vector3D v3 = lightVP * (model * mesh.vertices[tri.v3]);
-
-          if (v1.inv_w <= 0.0f || v1.inv_w > 1.5f)
-            continue;
-          if (v2.inv_w <= 0.0f || v2.inv_w > 1.5f)
-            continue;
-          if (v3.inv_w <= 0.0f || v3.inv_w > 1.5f)
-            continue;
-
-          rasterize_shadow_triangle(&v1, &v2, &v3);
-        }
+        for (const Triangle &tri : mesh.faces)
+          rasterize_shadow_triangle(&light_verts[tri.v1], &light_verts[tri.v2],
+                                    &light_verts[tri.v3]);
       }
       ctx.shadowMapDirty = false;
     }
@@ -1766,16 +1742,23 @@ int main() {
       const Mesh &mesh = obj.getMesh();
       Matrix_4x4 model = obj.getModelMatrix();
       int objColor = obj.getColor();
+      const bool isLight = obj.getIsLight();
+      const Matrix_3x3 normalMatrix = model.normal_matrix();
 
       size_t vertCount = mesh.vertices.size();
       world_verts.resize(vertCount);
       screen_verts.resize(vertCount);
       shadow_screen_verts.resize(vertCount);
 
-#pragma omp parallel for if (vertCount > 256)
+#pragma omp parallel for if (vertCount >= 2048)
       for (size_t i = 0; i < vertCount; i++) {
         world_verts[i] = model * mesh.vertices[i];
         screen_verts[i] = viewProjection * world_verts[i];
+
+        if (isLight) {
+          screen_verts[i].light = 1.0f;
+          continue;
+        }
 
         Vector3D lp = lightVP * world_verts[i];
         screen_verts[i].lsx = (lp.x + 1.0f) * 0.5f * SHADOW_MAP_SIZE;
@@ -1785,35 +1768,9 @@ int main() {
         Vector3D shadowWorld = projectShadowPoint(world_verts[i], lightPos);
         shadow_screen_verts[i] = viewProjection * shadowWorld;
         shadow_screen_verts[i].light = 1.0f;
-      }
 
-      if (!obj.getIsLight()) {
-        for (const auto &tri : mesh.faces) {
-          if (shadow_screen_verts[tri.v1].inv_w <= 0.0f ||
-              shadow_screen_verts[tri.v1].inv_w > 1.5f ||
-              shadow_screen_verts[tri.v2].inv_w <= 0.0f ||
-              shadow_screen_verts[tri.v2].inv_w > 1.5f ||
-              shadow_screen_verts[tri.v3].inv_w <= 0.0f ||
-              shadow_screen_verts[tri.v3].inv_w > 1.5f)
-            continue;
-          fill_triangle(&shadow_screen_verts[tri.v1],
-                        &shadow_screen_verts[tri.v2],
-                        &shadow_screen_verts[tri.v3], pixel_buffer, z_buffer,
-                        floor_shadow_color, false);
-        }
-      }
-
-#pragma omp parallel for if (vertCount > 256)
-      for (size_t i = 0; i < vertCount; i++) {
-        if (obj.getIsLight()) {
-          screen_verts[i].light = 1.0f;
-          continue;
-        }
-
-        Vector3D normal =
-            model.transform_normal(mesh.vertexNormals[i]).normalize();
+        Vector3D normal = (normalMatrix * mesh.vertexNormals[i]).normalize();
         Vector3D toLight = (lightPos - world_verts[i]).normalize();
-        screen_verts[i].ndotl = std::max(0.0f, normal.cosine(toLight));
         // вектора: нормали, к свету, к камере
         Vector3D toCamera = (camPos - world_verts[i]).normalize();
 
@@ -1827,6 +1784,23 @@ int main() {
         float finalLight = ambient + ctx.light.power * (diffuse + specular);
         screen_verts[i].light = std::clamp(finalLight, 0.0f, 1.0f);
       }
+
+      if (!isLight) {
+        for (const auto &tri : mesh.faces) {
+          if (shadow_screen_verts[tri.v1].inv_w <= 0.0f ||
+              shadow_screen_verts[tri.v1].inv_w > 1.5f ||
+              shadow_screen_verts[tri.v2].inv_w <= 0.0f ||
+              shadow_screen_verts[tri.v2].inv_w > 1.5f ||
+              shadow_screen_verts[tri.v3].inv_w <= 0.0f ||
+              shadow_screen_verts[tri.v3].inv_w > 1.5f)
+            continue;
+          fill_triangle<false>(&shadow_screen_verts[tri.v1],
+                               &shadow_screen_verts[tri.v2],
+                               &shadow_screen_verts[tri.v3], pixel_buffer,
+                               z_buffer, floor_shadow_color);
+        }
+      }
+
       for (size_t i = 0; i < mesh.faces.size(); i++) {
         const Triangle &tri = mesh.faces[i];
         const Vector3D &faceNormal = mesh.faceNormals[i];
@@ -1838,18 +1812,20 @@ int main() {
             screen_verts[tri.v3].inv_w > 1.5f) {
           continue;
         }
-        Vector3D worldFaceNormal =
-            model.transform_normal(faceNormal).normalize();
+        Vector3D worldFaceNormal = normalMatrix * faceNormal;
         if (worldFaceNormal.cosine(camPos - world_verts[tri.v1]) <= 0.0f)
           continue;
-        Vector3D toLight = (lightPos - world_verts[tri.v1]).normalize();
-
-        float faceNdotL =
-            std::clamp(worldFaceNormal.cosine(toLight), 0.0f, 1.0f);
-
         const Vector3D &la = screen_verts[tri.v1];
         const Vector3D &lb = screen_verts[tri.v2];
         const Vector3D &lc = screen_verts[tri.v3];
+        if (isLight) {
+          fill_triangle<false>(&la, &lb, &lc, pixel_buffer, z_buffer, objColor);
+          continue;
+        }
+
+        Vector3D toLight = (lightPos - world_verts[tri.v1]).normalize();
+        float faceNdotL =
+            std::clamp(worldFaceNormal.normalize().cosine(toLight), 0.0f, 1.0f);
         const float lightArea = (lb.lsx - la.lsx) * (lc.lsy - la.lsy) -
                                 (lb.lsy - la.lsy) * (lc.lsx - la.lsx);
 
@@ -1868,9 +1844,8 @@ int main() {
                                               0.001f * (1.0f - faceNdotL),
                                           0.0005f, 0.02f);
 
-        fill_triangle(&screen_verts[tri.v1], &screen_verts[tri.v2],
-                      &screen_verts[tri.v3], pixel_buffer, z_buffer, objColor,
-                      !obj.getIsLight(), faceShadowBias);
+        fill_triangle<true>(&la, &lb, &lc, pixel_buffer, z_buffer, objColor,
+                            faceShadowBias);
       }
       if (ctx.showOutlines) {
         if (!Screenshot) {
@@ -1897,6 +1872,5 @@ int main() {
       break;
   }
   ImGui::DestroyContext();
-  mfb_close(window);
   return 0;
 }

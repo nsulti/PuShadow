@@ -49,7 +49,7 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 
 ### 🚀 Compilation & Launch / Компиляция и запуск
 
-Ensure you have `CMake` (3.15+), OpenMP support (unnecessary, but it's better with it), and a modern C++17 compiler (`GCC`/`Clang`/`MinGW`) installed.
+You need CMake 3.15+ and a C++17 compiler. OpenMP is optional: it is enabled by default on Linux when supported, and disabled by default on Windows. To compare both modes, configure with `-DPUSHADOW_ENABLE_OPENMP=ON` or `-DPUSHADOW_ENABLE_OPENMP=OFF`. Use a Release build for FPS comparisons.
 
 #### Linux
 

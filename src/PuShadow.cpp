@@ -17,6 +17,10 @@
 #include <sstream>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 // важные константы
 const int WIDTH = 1280;
 const int HEIGHT = 960;
@@ -24,7 +28,7 @@ const float pi = 3.1415926535f;
 float FOV_degrees = 90.0f;
 
 const float ambient = 0.3f;
-const float shiny = 128.0f;
+constexpr int shiny = 128;
 
 // изменяемые глобальные переменные
 // float multiplier = 0.5f; бывшие костыли, оставляю на память в честь моего
@@ -804,6 +808,25 @@ std::vector<float> shadow_map(SHADOW_MAP_SIZE *SHADOW_MAP_SIZE, 1.0e9f);
 
 const float LIGHT_HALF_EXTENT = 13.0f;
 
+template <typename Work>
+void render_range(int first, int last, int jobs, const Work &work) {
+#ifdef _OPENMP
+  if (jobs >= 2) {
+    const int workers = std::min({jobs, omp_get_max_threads(), 4});
+    if (workers >= 2) {
+#pragma omp parallel for schedule(static) num_threads(workers)
+      for (int i = first; i < last; ++i)
+        work(i);
+      return;
+    }
+  }
+#else
+  (void)jobs;
+#endif
+  for (int i = first; i < last; ++i)
+    work(i);
+}
+
 // применим алгоритм брезенхема для отрисовки границ
 void draw_line(const Vector3D *dot1, const Vector3D *dot2,
                std::vector<int> &buffer, std::vector<float> &z_buffer,
@@ -984,10 +1007,9 @@ void rasterize_shadow_triangle(const Vector3D *a, const Vector3D *b,
   if (minX > maxX || minY > maxY)
     return;
 
-#pragma omp parallel for if (maxY - minY >= 32 &&                              \
-                                 (maxY - minY + 1) * (maxX - minX + 1) >=      \
-                                         65536)
-  for (int y = minY; y <= maxY; y++) {
+  const int rows = maxY - minY + 1;
+  const int jobs = std::min(rows / 16, rows * (maxX - minX + 1) / 32768);
+  render_range(minY, maxY + 1, jobs, [&](int y) {
     for (int x = minX; x <= maxX; x++) {
 
       float px = x + 0.5f;
@@ -1015,7 +1037,7 @@ void rasterize_shadow_triangle(const Vector3D *a, const Vector3D *b,
         shadow_map[index] = z;
       }
     }
-  }
+  });
 }
 
 // применим алгоритм брезенхема для анализа где закрашивать
@@ -1052,11 +1074,11 @@ void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
 
       if (x0 < left_x[y0]) {
         left_x[y0] = x0;
-        left_light[y0] = current_light;
         left_z[y0] = current_z;
-        left_inv_w[y0] = current_inv_w;
 
         if constexpr (useShadowMap) {
+          left_light[y0] = current_light;
+          left_inv_w[y0] = current_inv_w;
           left_lsx[y0] = lx1 + dlx * t;
           left_lsy[y0] = ly1 + dly * t;
           left_lsz[y0] = lz1 + dlz * t;
@@ -1064,11 +1086,11 @@ void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
       }
       if (x0 > right_x[y0]) {
         right_x[y0] = x0;
-        right_light[y0] = current_light;
         right_z[y0] = current_z;
-        right_inv_w[y0] = current_inv_w;
 
         if constexpr (useShadowMap) {
+          right_light[y0] = current_light;
+          right_inv_w[y0] = current_inv_w;
           right_lsx[y0] = lx1 + dlx * t;
           right_lsy[y0] = ly1 + dly * t;
           right_lsz[y0] = lz1 + dlz * t;
@@ -1126,22 +1148,36 @@ void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
 
   const Color baseColor = Color::FromHex(color);
 
-#pragma omp parallel for if (max_y - min_y >= 32 &&                            \
-                                 (max_y - min_y + 1) * (max_x - min_x + 1) >=  \
-                                         65536)
-  for (int y = min_y; y <= max_y; y++) {
+  const int rows = max_y - min_y + 1;
+  const int pixels_per_job = useShadowMap ? 32768 : 131072;
+  const int jobs = std::min(rows / 16, rows * (max_x - min_x + 1) / pixels_per_job);
+  render_range(min_y, max_y + 1, jobs, [&](int y) {
     int x_start = left_x[y];
     int x_end = right_x[y];
 
     if (x_start > x_end || x_start == 99999)
-      continue;
+      return;
 
     int render_start = std::max(0, x_start);
     int render_end = std::min(WIDTH - 1, x_end);
     if (render_start > render_end)
-      continue;
+      return;
 
     float inv_width = 1.0f / std::max(1, x_end - x_start);
+    if constexpr (!useShadowMap) {
+      const float offset = render_start - x_start;
+      const float dz = (right_z[y] - left_z[y]) * inv_width;
+      float z = left_z[y] + dz * offset;
+      const int row = y * WIDTH;
+      for (int i = row + render_start; i <= row + render_end; ++i, z += dz) {
+        if (z < z_buffer[i]) {
+          z_buffer[i] = z;
+          buffer[i] = color;
+        }
+      }
+      return;
+    }
+
     float light_delta = (right_light[y] - left_light[y]) * inv_width;
     float z_delta = (right_z[y] - left_z[y]) * inv_width;
     float inv_w_delta = (right_inv_w[y] - left_inv_w[y]) * inv_width;
@@ -1206,7 +1242,7 @@ void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
         cur_lsz += lsz_delta;
       }
     }
-  }
+  });
 }
 
 std::vector<Line> createGrid(int halfSize = 10, float step = 1.0f) {
@@ -1299,70 +1335,75 @@ void renderImGuiToBuffer(ImDrawData *draw_data, std::vector<int> &buffer,
         if (std::abs(area) < 1e-5f)
           continue;
         float inv_area = 1.0f / area;
+        const float dx0 = (v1.pos.y - v2.pos.y) * inv_area;
+        const float dx1 = (v2.pos.y - v0.pos.y) * inv_area;
+        const float dx2 = (v0.pos.y - v1.pos.y) * inv_area;
+        const float du0 = dx0 * v0.uv.x + dx1 * v1.uv.x + dx2 * v2.uv.x;
+        const float du1 = dx0 * v0.uv.y + dx1 * v1.uv.y + dx2 * v2.uv.y;
+        const float du2 = dx0 * ((v0.col >> 0) & 0xFF) +
+                          dx1 * ((v1.col >> 0) & 0xFF) +
+                          dx2 * ((v2.col >> 0) & 0xFF);
+        const float du3 = dx0 * ((v0.col >> 8) & 0xFF) +
+                          dx1 * ((v1.col >> 8) & 0xFF) +
+                          dx2 * ((v2.col >> 8) & 0xFF);
+        const float du4 = dx0 * ((v0.col >> 16) & 0xFF) +
+                          dx1 * ((v1.col >> 16) & 0xFF) +
+                          dx2 * ((v2.col >> 16) & 0xFF);
+        const float du5 = dx0 * ((v0.col >> 24) & 0xFF) +
+                          dx1 * ((v1.col >> 24) & 0xFF) +
+                          dx2 * ((v2.col >> 24) & 0xFF);
 
-        auto unpack = [](ImU32 c, float &r, float &g, float &b, float &a) {
-          r = (c & 0xFF) / 255.0f;
-          g = ((c >> 8) & 0xFF) / 255.0f;
-          b = ((c >> 16) & 0xFF) / 255.0f;
-          a = ((c >> 24) & 0xFF) / 255.0f;
-        };
-        float r0, g0, b0, a0, r1, g1, b1, a1, r2, g2, b2, a2;
-        unpack(v0.col, r0, g0, b0, a0);
-        unpack(v1.col, r1, g1, b1, a1);
-        unpack(v2.col, r2, g2, b2, a2);
-
-#pragma omp parallel for if (max_y - min_y >= 32 &&                            \
-                                 (max_y - min_y + 1) * (max_x - min_x + 1) >=  \
-                                         65536)
         for (int y = min_y; y <= max_y; y++) {
+          const float py = y + 0.5f;
+          const float px = min_x + 0.5f;
+          float w0 = ((v1.pos.x - px) * (v2.pos.y - py) -
+                      (v1.pos.y - py) * (v2.pos.x - px)) * inv_area;
+          float w1 = ((v2.pos.x - px) * (v0.pos.y - py) -
+                      (v2.pos.y - py) * (v0.pos.x - px)) * inv_area;
+          float w2 = 1.0f - w0 - w1;
+          float u = w0 * v0.uv.x + w1 * v1.uv.x + w2 * v2.uv.x;
+          float v = w0 * v0.uv.y + w1 * v1.uv.y + w2 * v2.uv.y;
+          float cr = w0 * ((v0.col >> 0) & 0xFF) +
+                     w1 * ((v1.col >> 0) & 0xFF) +
+                     w2 * ((v2.col >> 0) & 0xFF);
+          float cg = w0 * ((v0.col >> 8) & 0xFF) +
+                     w1 * ((v1.col >> 8) & 0xFF) +
+                     w2 * ((v2.col >> 8) & 0xFF);
+          float cb = w0 * ((v0.col >> 16) & 0xFF) +
+                     w1 * ((v1.col >> 16) & 0xFF) +
+                     w2 * ((v2.col >> 16) & 0xFF);
+          float ca = w0 * ((v0.col >> 24) & 0xFF) +
+                     w1 * ((v1.col >> 24) & 0xFF) +
+                     w2 * ((v2.col >> 24) & 0xFF);
+          int row_offset = y * WIDTH;
           for (int x = min_x; x <= max_x; x++) {
-            float px = x + 0.5f;
-            float py = y + 0.5f;
-
-            float w0 = ((v1.pos.x - px) * (v2.pos.y - py) -
-                        (v1.pos.y - py) * (v2.pos.x - px)) *
-                       inv_area;
-            float w1 = ((v2.pos.x - px) * (v0.pos.y - py) -
-                        (v2.pos.y - py) * (v0.pos.x - px)) *
-                       inv_area;
-            float w2 = 1.0f - w0 - w1;
-
-            if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f)
-              continue;
-
-            float u = w0 * v0.uv.x + w1 * v1.uv.x + w2 * v2.uv.x;
-            float v = w0 * v0.uv.y + w1 * v1.uv.y + w2 * v2.uv.y;
-            int tx = std::clamp((int)(u * font_w), 0, font_w - 1);
-            int ty = std::clamp((int)(v * font_h), 0, font_h - 1);
-            int tex_idx = (ty * font_w + tx) * 4;
-
-            float tr = font_pixels[tex_idx] / 255.0f;
-            float tg = font_pixels[tex_idx + 1] / 255.0f;
-            float tb = font_pixels[tex_idx + 2] / 255.0f;
-            float ta = font_pixels[tex_idx + 3] / 255.0f;
-
-            float src_r = (w0 * r0 + w1 * r1 + w2 * r2) * tr;
-            float src_g = (w0 * g0 + w1 * g1 + w2 * g2) * tg;
-            float src_b = (w0 * b0 + w1 * b1 + w2 * b2) * tb;
-            float alpha = (w0 * a0 + w1 * a1 + w2 * a2) * ta;
-
-            if (alpha <= 0.001f)
-              continue;
-
-            int idx = y * WIDTH + x;
-            int dst = buffer[idx];
-            float dst_r = ((dst >> 16) & 0xFF) / 255.0f;
-            float dst_g = ((dst >> 8) & 0xFF) / 255.0f;
-            float dst_b = (dst & 0xFF) / 255.0f;
-
-            int out_r =
-                (int)((src_r * alpha + dst_r * (1.0f - alpha)) * 255.0f);
-            int out_g =
-                (int)((src_g * alpha + dst_g * (1.0f - alpha)) * 255.0f);
-            int out_b =
-                (int)((src_b * alpha + dst_b * (1.0f - alpha)) * 255.0f);
-
-            buffer[idx] = (out_r << 16) | (out_g << 8) | out_b;
+            if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) {
+              int tx = std::clamp((int)(u * font_w), 0, font_w - 1);
+              int ty = std::clamp((int)(v * font_h), 0, font_h - 1);
+              const unsigned char *tex = font_pixels + (ty * font_w + tx) * 4;
+              int alpha = (int)(ca * tex[3] / 255.0f);
+              if (alpha > 0) {
+                int idx = row_offset + x;
+                int dst = buffer[idx];
+                int sr = (int)(cr * tex[0] / 255.0f);
+                int sg = (int)(cg * tex[1] / 255.0f);
+                int sb = (int)(cb * tex[2] / 255.0f);
+                int inv_alpha = 255 - alpha;
+                int r = (sr * alpha + ((dst >> 16) & 0xFF) * inv_alpha) / 255;
+                int g = (sg * alpha + ((dst >> 8) & 0xFF) * inv_alpha) / 255;
+                int b = (sb * alpha + (dst & 0xFF) * inv_alpha) / 255;
+                buffer[idx] = (r << 16) | (g << 8) | b;
+              }
+            }
+            w0 += dx0;
+            w1 += dx1;
+            w2 += dx2;
+            u += du0;
+            v += du1;
+            cr += du2;
+            cg += du3;
+            cb += du4;
+            ca += du5;
           }
         }
       }
@@ -1449,7 +1490,7 @@ int main() {
   // идем дальше
   mfb_set_user_data(window, &ctx);
 
-  mfb_set_target_fps(60);
+  mfb_set_target_fps(0);
   mfb_set_keyboard_callback(window, SceneContext::readkeys);
   mfb_set_mouse_move_callback(window, SceneContext::onMouseMove);
   mfb_set_mouse_scroll_callback(window, SceneContext::onMouseScroll);
@@ -1745,20 +1786,18 @@ int main() {
       const bool isLight = obj.getIsLight();
       const Matrix_3x3 normalMatrix = model.normal_matrix();
 
-      size_t vertCount = mesh.vertices.size();
+      const int vertCount = static_cast<int>(mesh.vertices.size());
       world_verts.resize(vertCount);
       screen_verts.resize(vertCount);
-      shadow_screen_verts.resize(vertCount);
+      if (!isLight)
+        shadow_screen_verts.resize(vertCount);
 
-#pragma omp parallel for if (vertCount >= 2048)
-      for (size_t i = 0; i < vertCount; i++) {
+      render_range(0, vertCount, vertCount / 1024, [&](int i) {
         world_verts[i] = model * mesh.vertices[i];
         screen_verts[i] = viewProjection * world_verts[i];
 
-        if (isLight) {
-          screen_verts[i].light = 1.0f;
-          continue;
-        }
+        if (isLight)
+          return;
 
         Vector3D lp = lightVP * world_verts[i];
         screen_verts[i].lsx = (lp.x + 1.0f) * 0.5f * SHADOW_MAP_SIZE;
@@ -1767,23 +1806,23 @@ int main() {
 
         Vector3D shadowWorld = projectShadowPoint(world_verts[i], lightPos);
         shadow_screen_verts[i] = viewProjection * shadowWorld;
-        shadow_screen_verts[i].light = 1.0f;
 
         Vector3D normal = (normalMatrix * mesh.vertexNormals[i]).normalize();
         Vector3D toLight = (lightPos - world_verts[i]).normalize();
         // вектора: нормали, к свету, к камере
-        Vector3D toCamera = (camPos - world_verts[i]).normalize();
-
         float diffuse = std::max(0.0f, normal.cosine(toLight));
         // та же логика света, что и в прошлой версии
-
-        Vector3D H = (toLight + toCamera).normalize();
-        float specDot = std::max(0.0f, normal.cosine(H));
-        float specular = std::pow(specDot, shiny);
-
-        float finalLight = ambient + ctx.light.power * (diffuse + specular);
+        float finalLight = ambient + ctx.light.power * diffuse;
+        if (finalLight < 1.0f) {
+          Vector3D toCamera = (camPos - world_verts[i]).normalize();
+          Vector3D H = (toLight + toCamera).normalize();
+          float specular = std::max(0.0f, normal.cosine(H));
+          for (int power = 1; power < shiny; power *= 2)
+            specular *= specular;
+          finalLight += ctx.light.power * specular;
+        }
         screen_verts[i].light = std::clamp(finalLight, 0.0f, 1.0f);
-      }
+      });
 
       if (!isLight) {
         for (const auto &tri : mesh.faces) {

@@ -48,11 +48,12 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 
 ### 🚀 Compilation & Launch / Компиляция и запуск
 
-Ensure you have `CMake` (3.15+), OpenMP support, and a modern C++17 compiler (`GCC`/`Clang`/`MinGW`) installed.
+Ensure you have `CMake` (3.15+), OpenMP support (unnecessary, but it's better with it), and a modern C++17 compiler (`GCC`/`Clang`/`MinGW`) installed.
 
 #### Linux
 
 ```bash
+git clone https://github.com/nsulti/PuShadow/
 git submodule update --init --recursive
 cmake -S . -B build
 cmake --build build
@@ -64,6 +65,7 @@ cmake --build build
 #### Windows (PowerShell / MinGW)
 
 ```powershell
+git clone https://github.com/nsulti/PuShadow/
 git submodule update --init --recursive
 cmake -S . -B build-windows -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-windows --parallel

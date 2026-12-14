@@ -35,7 +35,15 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 
 ### ⌨️ Interactive Controls / Управление
 
-> `HOLD M1 + MOVE MOUSE` — Orbit camera around the scene (Pitch & Yaw).
+> **Select:** Left-click an object in the viewport or object list. `Ctrl` + click toggles it in the selection. Click empty space to clear the selection.
+>
+> **Move:** Drag a selected object to move the whole selection in the camera plane. Choose **Move handles** and drag an X, Y, or Z arrow to constrain movement to that world axis.
+>
+> **Rotate:** Choose **Rotate rings** and drag a colored ring. Each selected object rotates around its own center, without orbiting the active object. Hold `Shift` while dragging a handle or object for finer control.
+>
+> **Precision and scale:** Drag the **Position XYZ** or **Rotation XYZ** fields, or `Ctrl` + click a field to type an exact value. These fields apply the active object's change to the selection. To stretch a sphere into an ellipsoid, turn off **Uniform scale** and edit its **Scale XYZ** values. Scale and color affect only the active object.
+>
+> **Orbit:** Drag empty space with the left mouse button, or drag anywhere in the viewport with the middle or right mouse button.
 >
 > `MWHEELUP / MWHEELDOWN` (or `+ / -`) — Zoom camera closer or further away.
 >
@@ -43,7 +51,7 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 >
 > `H` — Toggle **Scene Controls UI** menu (hide it for clean viewing).
 >
-> `UI Panel` — Spawn/duplicate/delete objects, load `.obj` files, tweak lighting/FOV, toggle Grid/Outlines, and export clean PNG screenshots.
+> `UI Panel` — Spawn objects, duplicate or delete the selection, load `.obj` files, tweak lighting/FOV, toggle Grid/Outlines, and export clean PNG screenshots to your system’s **Pictures** folder (hover over the save status to see the full path).
 
 ---
 

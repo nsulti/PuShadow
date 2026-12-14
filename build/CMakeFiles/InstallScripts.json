@@ -1,9 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/nsulti/C_proj/PuShadow/build/cmake_install.cmake",
-		"/home/nsulti/C_proj/PuShadow/build/dependencies/minifb/cmake_install.cmake",
-		"/home/nsulti/C_proj/PuShadow/build/dependencies/minifb/tests/cmake_install.cmake"
-	],
-	"Parallel" : false
-}

@@ -72,7 +72,7 @@ target_link_libraries(PuShadow PRIVATE
 
 if(WIN32)
   target_include_directories(PuShadow PRIVATE assets)
-  target_link_libraries(PuShadow PRIVATE comdlg32 ole32 shell32)
+  target_link_libraries(PuShadow PRIVATE comdlg32 ole32 shell32 uuid)
   if(MINGW)
     target_link_options(PuShadow PRIVATE -static)
   endif()

@@ -1,12 +1,14 @@
-#define STBIW_WINDOWS_UTF8
+#define STBI_WRITE_NO_STDIO
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "imgui.h"
 #include "stb_image_write.h"
 #include "tinyfiledialogs.h"
 #include <MiniFB.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -15,7 +17,19 @@
 #include <iostream>
 #include <memory>
 #include <sstream>
+#include <tuple>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shlobj.h>
+#else
+#include <pwd.h>
+#include <unistd.h>
+#endif
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -24,7 +38,7 @@
 // важные константы
 const int WIDTH = 1280;
 const int HEIGHT = 960;
-const float pi = 3.1415926535f;
+constexpr float pi = 3.1415926535f;
 float FOV_degrees = 90.0f;
 
 const float ambient = 0.3f;
@@ -158,6 +172,11 @@ struct Matrix_4x4 {
     return result;
   }
 
+  Matrix_4x4 rotationTranspose() const {
+    return {m[0], m[4], m[8], 0, m[1], m[5], m[9], 0,
+            m[2], m[6], m[10], 0, 0, 0, 0, 1};
+  }
+
   Vector4 multVec4(const Vector3D &v) const {
     return Vector4{m[0] * v.x + m[1] * v.y + m[2] * v.z + m[3],
                    m[4] * v.x + m[5] * v.y + m[6] * v.z + m[7],
@@ -230,8 +249,18 @@ struct Mesh {
   std::vector<Vector3D> faceNormals;
   std::vector<Vector3D> vertexNormals;
   std::vector<Edge> edges;
+  Vector3D minBounds{}, maxBounds{};
 
   void computeNormals() {
+    if (!vertices.empty()) {
+      minBounds = maxBounds = vertices.front();
+      for (const auto &v : vertices) {
+        minBounds = {std::min(minBounds.x, v.x), std::min(minBounds.y, v.y),
+                     std::min(minBounds.z, v.z)};
+        maxBounds = {std::max(maxBounds.x, v.x), std::max(maxBounds.y, v.y),
+                     std::max(maxBounds.z, v.z)};
+      }
+    }
     faceNormals.clear();
     vertexNormals.assign(vertices.size(), Vector3D{0.0f, 0.0f, 0.0f});
 
@@ -301,8 +330,12 @@ private:
   std::shared_ptr<Mesh> mesh;
   int color;
   bool isLight = false;
-  bool isBox = false;         // a hack? sure
   Vector3D rotation{0, 0, 0}; // X, Y, Z. pitch/yaw/roll
+
+  Vector3D scaledMeshCenter() const {
+    const Vector3D center = (mesh->minBounds + mesh->maxBounds) * 0.5f;
+    return {scale.x * center.x, scale.y * center.y, scale.z * center.z};
+  }
 
 public:
   SceneObject(std::string objectName, std::shared_ptr<Mesh> objectMesh,
@@ -310,16 +343,36 @@ public:
       : name(std::move(objectName)), scale(objectSize),
         mesh(std::move(objectMesh)), color(objectColor) {}
 
-  Matrix_4x4 getModelMatrix() const {
-    Matrix_4x4 T = {1, 0, 0, position.x, 0, 1, 0, position.y,
-                    0, 0, 1, position.z, 0, 0, 0, 1};
-    Matrix_4x4 R = Matrix_4x4::RotationY(rotation.y) *
-                   Matrix_4x4::RotationX(rotation.x) *
-                   Matrix_4x4::RotationZ(rotation.z);
-    Matrix_4x4 S = {scale.x, 0, 0,       0, 0, scale.y, 0, 0,
-                    0,       0, scale.z, 0, 0, 0,       0, 1};
+  Matrix_4x4 getOrientation() const {
+    return Matrix_4x4::RotationY(rotation.y) *
+           Matrix_4x4::RotationX(rotation.x) *
+           Matrix_4x4::RotationZ(rotation.z);
+  }
 
-    return T * R * S;
+  void setOrientation(const Matrix_4x4 &r) {
+    // обратно в углы, порядок тот же: Y-X-Z
+    const float cosX = std::hypot(r.m[4], r.m[5]);
+    rotation.x = std::atan2(-r.m[6], cosX);
+    rotation.y = cosX > 1e-6f ? std::atan2(r.m[2], r.m[10])
+                             : std::atan2(-r.m[8], r.m[0]);
+    rotation.z = cosX > 1e-6f ? std::atan2(r.m[4], r.m[5]) : 0.0f;
+  }
+
+  Vector3D getCenter() const { return position + scaledMeshCenter(); }
+
+  Matrix_4x4 getModelMatrix() const {
+    Matrix_4x4 model = getOrientation();
+    const Vector3D pivot = scaledMeshCenter();
+    const Vector3D translation = position + pivot - model * pivot;
+    for (int row = 0; row < 3; ++row) {
+      model.m[row * 4] *= scale.x;
+      model.m[row * 4 + 1] *= scale.y;
+      model.m[row * 4 + 2] *= scale.z;
+    }
+    model.m[3] = translation.x;
+    model.m[7] = translation.y;
+    model.m[11] = translation.z;
+    return model;
   }
 
   SceneObject &setPosition(Vector3D pos) {
@@ -355,8 +408,7 @@ public:
   const Mesh &getMesh() const { return *mesh; }
   int getColor() const { return color; }
   Vector3D getPosition() const { return position; }
-  Vector3D &getScaleRef() { return scale; }
-  bool getIsBox() { return isBox; }
+  Vector3D getScale() const { return scale; }
   Vector3D &getRotationRef() { return rotation; }
 
   static SceneObject CreateBox(const std::string &name, float w, float h,
@@ -378,15 +430,11 @@ public:
       unitBox->computeEdges();
     }
 
-    SceneObject obj(name, unitBox, {w, h, d}, color);
-    obj.isBox = true;
-    return obj;
+    return SceneObject(name, unitBox, {w, h, d}, color);
   }
   static SceneObject CreateCube(const std::string &name, float size,
                                 int color = 0x00AEFF) {
-    SceneObject obj = CreateBox(name, size, size, size, color);
-    obj.isBox = false;
-    return obj;
+    return CreateBox(name, size, size, size, color);
   }
 
   static SceneObject CreateSphere(const std::string &name, float radius,
@@ -452,9 +500,7 @@ public:
       unitPyramid->computeEdges();
     }
 
-    SceneObject obj(name, unitPyramid, {baseSize, height, baseSize}, color);
-    obj.isBox = true;
-    return obj;
+    return SceneObject(name, unitPyramid, {baseSize, height, baseSize}, color);
   }
 
   static SceneObject CreateCylinder(const std::string &name, float radius,
@@ -494,10 +540,8 @@ public:
       unitCylinder->computeEdges();
     }
 
-    SceneObject obj(name, unitCylinder, {radius * 2.0f, height, radius * 2.0f},
-                    color);
-    obj.isBox = true;
-    return obj;
+    return SceneObject(name, unitCylinder,
+                       {radius * 2.0f, height, radius * 2.0f}, color);
   }
 
   static SceneObject ParseOBJ(const std::string &name,
@@ -587,23 +631,11 @@ public:
     return SceneObject(name, mesh, {scale, scale, scale}, color);
   }
 
-  bool hasVertexBelowFloor(float floorY = 0.0f) const {
-    Matrix_4x4 model = getModelMatrix();
-    for (const auto &v : mesh->vertices) {
-      float worldY =
-          model.m[4] * v.x + model.m[5] * v.y + model.m[6] * v.z + model.m[7];
-      if (worldY < floorY - 1e-4f) {
-        return true;
-      }
-    }
-    return false;
-  }
 };
 
 class Camera {
 private:
   Vector3D target{0, 1, 0};
-  float FOV = FOV_degrees * pi / 180.0f;
   float aspect_ratio = (float)WIDTH / (float)HEIGHT;
   float f_far = 1000.0f;
   float n_near = 0.01f;
@@ -619,8 +651,7 @@ public:
                     target.z + distance * cosPitch * std::cos(yaw)};
   }
 
-  Matrix_4x4 getViewMatrix() const {
-    Vector3D pos = getPos();
+  Matrix_4x4 getViewMatrix(Vector3D pos) const {
     Vector3D worldUp{0.0f, 1.0f, 0.0f};
 
     Vector3D forward = (target - pos).normalize();
@@ -654,9 +685,6 @@ public:
                       0.0f};
   }
 
-  Matrix_4x4 getViewProjMatrix() const {
-    return getProjMatrix() * getViewMatrix();
-  }
 };
 
 struct Light {
@@ -677,79 +705,74 @@ struct SceneContext {
   Camera camera;
   Light light;
   bool shadowMapDirty = true;
-
-  int mouseX = 0;
-  int mouseY = 0;
-  bool mouseDown = false;
-  int activeSliderId = 0;
+  bool sceneColorDirty = false;
 
   bool showUI = true;
   bool showGrid = true;
   bool showOutlines = true;
 
   static void onMouseMove(struct mfb_window *window, int x, int y) {
-    ImGui::GetIO().AddMousePosEvent((float)x, (float)y);
-
-    SceneContext *ctx = static_cast<SceneContext *>(mfb_get_user_data(window));
-    if (!ctx)
-      return;
-    int dx = x - ctx->mouseX;
-    int dy = y - ctx->mouseY;
-
-    ctx->mouseX = x;
-    ctx->mouseY = y;
-
-    if (ctx->mouseDown && !ImGui::GetIO().WantCaptureMouse) {
-      const float sensitivity = 0.005f;
-      ctx->camera.yaw -= dx * sensitivity;
-      ctx->camera.pitch =
-          std::clamp(ctx->camera.pitch + dy * sensitivity, 0.05f, 1.5f);
-    }
+    // окошко растянули, а буфер-то остался прежним
+    const unsigned width = mfb_get_window_width(window);
+    const unsigned height = mfb_get_window_height(window);
+    if (width && height)
+      ImGui::GetIO().AddMousePosEvent((float)x * WIDTH / width,
+                                      (float)y * HEIGHT / height);
   }
 
   static void onMouseButton(struct mfb_window *window, mfb_mouse_button button,
                             mfb_key_mod mod, bool isPressed) {
-    int btn = (button == MOUSE_BTN_1) ? 0 : (button == MOUSE_BTN_2) ? 1 : 2;
-    ImGui::GetIO().AddMouseButtonEvent(btn, isPressed);
-
-    SceneContext *ctx = static_cast<SceneContext *>(mfb_get_user_data(window));
-    if (!ctx)
-      return;
-    if (button == MOUSE_BTN_1) {
-      if (isPressed && !ImGui::GetIO().WantCaptureMouse) {
-        ctx->mouseDown = true;
-      } else if (!isPressed) {
-        ctx->mouseDown = false;
-      }
+    ImGuiIO &io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, (mod & MFB_KB_MOD_CONTROL) != 0);
+    io.AddKeyEvent(ImGuiMod_Shift, (mod & MFB_KB_MOD_SHIFT) != 0);
+    if (button >= MFB_MOUSE_LEFT && button <= MFB_MOUSE_MIDDLE) {
+      onMouseMove(window, mfb_get_mouse_x(window), mfb_get_mouse_y(window));
+      io.AddMouseButtonEvent(button - MFB_MOUSE_LEFT, isPressed);
     }
   }
 
-  static void onMouseScroll(struct mfb_window *window, mfb_key_mod mod,
+  static void onFocus(struct mfb_window *, bool active) {
+    ImGui::GetIO().AddFocusEvent(active);
+  }
+
+  static void onMouseScroll(struct mfb_window *, mfb_key_mod,
                             float deltaX, float deltaY) {
     ImGui::GetIO().AddMouseWheelEvent(deltaX, deltaY);
-
-    SceneContext *ctx = static_cast<SceneContext *>(mfb_get_user_data(window));
-
-    if (!ctx || ImGui::GetIO().WantCaptureMouse)
-      return;
-
-    const float zoomSpeed = 0.75f;
-    ctx->camera.distance =
-        std::clamp(ctx->camera.distance - deltaY * zoomSpeed, 2.0f, 50.0f);
   }
 
   static void readkeys(struct mfb_window *window, mfb_key key, mfb_key_mod mod,
                        bool isPressed) {
-    SceneContext *ctx = static_cast<SceneContext *>(mfb_get_user_data(window));
-    if (ImGui::GetIO().WantCaptureKeyboard) {
-      if (isPressed && key == KB_KEY_BACKSPACE)
-        ImGui::GetIO().AddKeyEvent(ImGuiKey_Backspace, true);
-      else if (!isPressed && key == KB_KEY_BACKSPACE)
-        ImGui::GetIO().AddKeyEvent(ImGuiKey_Backspace, false);
-      return;
+    ImGuiIO &io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, (mod & MFB_KB_MOD_CONTROL) != 0);
+    io.AddKeyEvent(ImGuiMod_Shift, (mod & MFB_KB_MOD_SHIFT) != 0);
+    io.AddKeyEvent(ImGuiMod_Alt, (mod & MFB_KB_MOD_ALT) != 0);
+    io.AddKeyEvent(ImGuiMod_Super, (mod & MFB_KB_MOD_SUPER) != 0);
+    ImGuiKey imguiKey = ImGuiKey_None;
+    switch (key) {
+    case KB_KEY_LEFT: imguiKey = ImGuiKey_LeftArrow; break;
+    case KB_KEY_RIGHT: imguiKey = ImGuiKey_RightArrow; break;
+    case KB_KEY_UP: imguiKey = ImGuiKey_UpArrow; break;
+    case KB_KEY_DOWN: imguiKey = ImGuiKey_DownArrow; break;
+    case KB_KEY_BACKSPACE: imguiKey = ImGuiKey_Backspace; break;
+    case KB_KEY_DELETE: imguiKey = ImGuiKey_Delete; break;
+    case KB_KEY_ENTER: imguiKey = ImGuiKey_Enter; break;
+    case KB_KEY_KP_ENTER: imguiKey = ImGuiKey_KeypadEnter; break;
+    case KB_KEY_HOME: imguiKey = ImGuiKey_Home; break;
+    case KB_KEY_END: imguiKey = ImGuiKey_End; break;
+    case KB_KEY_ESCAPE: imguiKey = ImGuiKey_Escape; break;
+    case KB_KEY_A: imguiKey = ImGuiKey_A; break;
+    case KB_KEY_C: imguiKey = ImGuiKey_C; break;
+    case KB_KEY_V: imguiKey = ImGuiKey_V; break;
+    case KB_KEY_X: imguiKey = ImGuiKey_X; break;
+    case KB_KEY_Y: imguiKey = ImGuiKey_Y; break;
+    case KB_KEY_Z: imguiKey = ImGuiKey_Z; break;
+    default: break;
     }
+    if (imguiKey != ImGuiKey_None)
+      io.AddKeyEvent(imguiKey, isPressed);
 
-    if (!ctx || !isPressed)
+    auto *ctx = static_cast<SceneContext *>(mfb_get_user_data(window));
+    if (!ctx || !isPressed || io.WantCaptureKeyboard)
       return;
 
     float move_step = 0.5f;
@@ -786,6 +809,421 @@ struct SceneContext {
     ImGui::GetIO().AddInputCharacter(charCode);
   }
 };
+
+// тыкнули мышкой — проверяем коробку, потом треугольники
+struct EditorView {
+  Vector3D eye;
+  Matrix_4x4 view, projection, viewProjection;
+  Vector3D right, up, back;
+
+  explicit EditorView(const Camera &camera)
+      : eye(camera.getPos()), view(camera.getViewMatrix(eye)),
+        projection(camera.getProjMatrix()), viewProjection(projection * view),
+        right{view.m[0], view.m[1], view.m[2]},
+        up{view.m[4], view.m[5], view.m[6]},
+        back{view.m[8], view.m[9], view.m[10]} {}
+
+  Vector3D ray(ImVec2 mouse) const {
+    return right * ((2.0f * mouse.x / WIDTH - 1.0f) / projection.m[0]) +
+           up * ((1.0f - 2.0f * mouse.y / HEIGHT) / projection.m[5]) - back;
+  }
+
+  bool project(Vector3D point, ImVec2 &screen) const {
+    const Vector4 clip = viewProjection.multVec4(point);
+    // тот же ближний отсев, что и при отрисовке
+    if (clip.w < 1.0f / 1.5f || clip.z > clip.w)
+      return false;
+    screen = {(1.0f + clip.x / clip.w) * WIDTH * 0.5f,
+              (1.0f - clip.y / clip.w) * HEIGHT * 0.5f};
+    return true;
+  }
+};
+
+bool rayHitsBounds(Vector3D origin, Vector3D ray, const Mesh &mesh,
+                   float nearest) {
+  const float p[] = {origin.x, origin.y, origin.z};
+  const float d[] = {ray.x, ray.y, ray.z};
+  const float lo[] = {mesh.minBounds.x, mesh.minBounds.y, mesh.minBounds.z};
+  const float hi[] = {mesh.maxBounds.x, mesh.maxBounds.y, mesh.maxBounds.z};
+  float first = 0.0f;
+  for (int i = 0; i < 3; ++i) {
+    if (std::abs(d[i]) < 1e-8f) {
+      if (p[i] < lo[i] || p[i] > hi[i])
+        return false;
+      continue;
+    }
+    float a = (lo[i] - p[i]) / d[i], b = (hi[i] - p[i]) / d[i];
+    if (a > b)
+      std::swap(a, b);
+    first = std::max(first, a);
+    nearest = std::min(nearest, b);
+    if (first > nearest)
+      return false;
+  }
+  return true;
+}
+
+int pickObject(const std::vector<SceneObject> &scene, const EditorView &view,
+               ImVec2 mouse) {
+  const Vector3D ray = view.ray(mouse);
+  float nearest = 1000.0f; // глубина относительно камеры
+  int hit = -1;
+  for (int i = 0; i < (int)scene.size(); ++i) {
+    const auto &obj = scene[i];
+    const Mesh &mesh = obj.getMesh();
+    const Matrix_4x4 inverseRotation = obj.getOrientation().rotationTranspose();
+    const Vector3D scale = obj.getScale();
+    if (scale.x == 0.0f || scale.y == 0.0f || scale.z == 0.0f)
+      continue;
+    const auto toLocal = [&](Vector3D v) -> Vector3D {
+      const Vector3D q = inverseRotation * v;
+      return {q.x / scale.x, q.y / scale.y, q.z / scale.z};
+    };
+    const Vector3D meshCenter = (mesh.minBounds + mesh.maxBounds) * 0.5f;
+    const Vector3D origin = toLocal(view.eye - obj.getCenter()) + meshCenter;
+    const Vector3D dir = toLocal(ray);
+    if (!rayHitsBounds(origin, dir, mesh, nearest))
+      continue;
+    for (const Triangle &tri : mesh.faces) {
+      const Vector3D a = mesh.vertices[tri.v1];
+      const Vector3D e1 = mesh.vertices[tri.v2] - a;
+      const Vector3D e2 = mesh.vertices[tri.v3] - a;
+      const Vector3D p = dir.cross_product(e2);
+      const float det = e1.cosine(p);
+      if (det <= 0.0f) // задние грани всё равно не рисуем
+        continue;
+      const Vector3D fromA = origin - a;
+      const float u = fromA.cosine(p);
+      if (u < 0.0f || u > det)
+        continue;
+      const Vector3D q = fromA.cross_product(e1);
+      const float v = dir.cosine(q);
+      if (v < 0.0f || u + v > det)
+        continue;
+      const float depth = e2.cosine(q) / det;
+      if (depth >= 1.0f / 1.5f && depth < nearest) {
+        nearest = depth;
+        hit = i;
+      }
+    }
+  }
+  return hit;
+}
+
+constexpr Vector3D editorAxes[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+constexpr ImU32 axisColors[] = {IM_COL32(235, 64, 75, 255),
+                                IM_COL32(53, 172, 71, 255),
+                                IM_COL32(60, 124, 242, 255)};
+
+Matrix_4x4 axisRotation(int axis, float angle) {
+  if (axis == 0)
+    return Matrix_4x4::RotationX(angle);
+  if (axis == 1)
+    return Matrix_4x4::RotationY(angle);
+  return Matrix_4x4::RotationZ(angle);
+}
+
+struct Gizmo {
+  static constexpr int segments = 32;
+  ImVec2 center{};
+  ImVec2 points[3][segments + 1];
+  bool visible[3]{};
+  bool rotate;
+  float size = 0.0f;
+
+  Gizmo(const EditorView &view, Vector3D pivot, bool rotation) : rotate(rotation) {
+    if (!view.project(pivot, center))
+      return;
+    size = 72.0f * (view.eye - pivot).cosine(view.back) /
+           (HEIGHT * 0.5f * view.projection.m[5]);
+    // круг считаем один раз на все три оси
+    static const auto circle = [] {
+      std::array<ImVec2, segments> samples;
+      for (int i = 0; i < segments; ++i) {
+        const float angle = i * (2.0f * pi / segments);
+        samples[i] = {std::cos(angle), std::sin(angle)};
+      }
+      return samples;
+    }();
+    for (int axis = 0; axis < 3; ++axis) {
+      if (rotate) {
+        const auto u = editorAxes[(axis + 1) % 3] * size;
+        const auto v = editorAxes[(axis + 2) % 3] * size;
+        visible[axis] = true;
+        for (int i = 0; i < segments && visible[axis]; ++i)
+          visible[axis] = view.project(pivot + u * circle[i].x + v * circle[i].y,
+                                       points[axis][i]);
+        if (visible[axis])
+          points[axis][segments] = points[axis][0];
+      } else if (view.project(pivot + editorAxes[axis] * size, points[axis][1])) {
+        const ImVec2 tip = points[axis][1];
+        const float dx = tip.x - center.x, dy = tip.y - center.y;
+        const float length = std::hypot(dx, dy);
+        if (length >= 14.0f) {
+          points[axis][0] = {center.x + 8.0f * dx / length,
+                             center.y + 8.0f * dy / length};
+          visible[axis] = true;
+        }
+      }
+    }
+  }
+
+  int hit(ImVec2 mouse, ImVec2 *tangent = nullptr) const {
+    int axis = -1;
+    float best = 7.0f * 7.0f;
+    for (int a = 0; a < 3; ++a) {
+      if (!visible[a])
+        continue;
+      for (int i = 0; i < (rotate ? segments : 1); ++i) {
+        const ImVec2 p = points[a][i], q = points[a][i + 1];
+        const float dx = q.x - p.x, dy = q.y - p.y;
+        const float length2 = dx * dx + dy * dy;
+        if (length2 < 1e-4f)
+          continue;
+        const float t = std::clamp(((mouse.x - p.x) * dx + (mouse.y - p.y) * dy) /
+                                       length2, 0.0f, 1.0f);
+        const float x = mouse.x - p.x - dx * t, y = mouse.y - p.y - dy * t;
+        if (x * x + y * y < best) {
+          best = x * x + y * y;
+          axis = a;
+          if (tangent) {
+            const float invLength = 1.0f / std::sqrt(length2);
+            *tangent = {dx * invLength, dy * invLength};
+          }
+        }
+      }
+    }
+    return axis;
+  }
+
+  void draw(ImDrawList *drawList, int highlight) const {
+    for (int axis = 0; axis < 3; ++axis) {
+      if (!visible[axis])
+        continue;
+      const auto color = axis == highlight ? IM_COL32(255, 170, 28, 255) : axisColors[axis];
+      if (rotate) {
+        drawList->AddPolyline(points[axis], segments, color, ImDrawFlags_Closed, 2.5f);
+      } else {
+        const ImVec2 start = points[axis][0], tip = points[axis][1];
+        const float dx = tip.x - center.x, dy = tip.y - center.y;
+        const float k = 10.0f / std::hypot(dx, dy);
+        const ImVec2 base{tip.x - dx * k, tip.y - dy * k};
+        drawList->AddLine(start, base, color, 2.5f);
+        drawList->AddTriangleFilled(tip, {base.x - dy * k * 0.45f, base.y + dx * k * 0.45f},
+                                    {base.x + dy * k * 0.45f, base.y - dx * k * 0.45f}, color);
+        const char label[] = {"XYZ"[axis], '\0'};
+        drawList->AddText({tip.x + dx * k * 1.2f - 4.0f, tip.y + dy * k * 1.2f - 7.0f},
+                          color, label);
+      }
+    }
+  }
+};
+
+struct SceneEditor {
+  std::vector<int> selected;
+  bool rotate = false;
+  bool uniformScale = true;
+
+  int active() const { return selected.empty() ? -1 : selected.back(); }
+  bool contains(int i) const {
+    return std::find(selected.begin(), selected.end(), i) != selected.end();
+  }
+  bool editable(const std::vector<SceneObject> &scene) const {
+    return active() >= 0 && !scene[active()].getIsLight();
+  }
+  void select(int index, bool toggle, const std::vector<SceneObject> &scene) {
+    if (toggle && index >= 0 && scene[index].getIsLight() && editable(scene))
+      return;
+    if (!toggle || index < 0) {
+      selected.clear();
+      if (index >= 0)
+        selected.push_back(index);
+    } else {
+      auto it = std::find(selected.begin(), selected.end(), index);
+      if (it != selected.end()) {
+        selected.erase(it);
+      } else {
+        if (!editable(scene))
+          selected.clear();
+        selected.push_back(index);
+      }
+    }
+  }
+  void translate(std::vector<SceneObject> &scene, Vector3D delta) const {
+    for (int i : selected)
+      scene[i].setPosition(scene[i].getPosition() + delta);
+  }
+  void applyRotation(std::vector<SceneObject> &scene, const Matrix_4x4 &delta,
+                     int except = -1) const {
+    for (int i : selected)
+      if (i != except)
+        scene[i].setOrientation(delta * scene[i].getOrientation());
+  }
+
+  void draw(const std::vector<SceneObject> &scene, const EditorView &view) const {
+    if (!editable(scene))
+      return;
+    auto *drawList = ImGui::GetBackgroundDrawList();
+    for (int i : selected) {
+      ImVec2 point;
+      if (view.project(scene[i].getCenter(), point))
+        drawList->AddCircleFilled(point, i == active() ? 4.0f : 3.0f,
+                                  IM_COL32(255, 155, 24, 255), 10);
+    }
+    const Gizmo gizmo(view, scene[active()].getCenter(), rotate);
+    const int hover = ImGui::GetIO().WantCaptureMouse ? -1 : gizmo.hit(ImGui::GetMousePos());
+    gizmo.draw(drawList, dragging ? dragAxis : hover);
+  }
+
+  bool interacting() const { return gesture != None; }
+  void update(std::vector<SceneObject> &scene, SceneContext &ctx, bool focused);
+
+private:
+  // зажали мышку — тащим до отпускания, даже поверх менюшки
+  enum Gesture { None, Transform, Background, Orbit };
+  Gesture gesture = None;
+  int dragAxis = -1;
+  int orbitButton = 0;
+  int collapseTo = -1;
+  bool dragging = false;
+  ImVec2 pressMouse{}, lastMouse{}, dragTangent{};
+  float worldPerPixel = 0.0f;
+  Vector3D planeRight{}, planeUp{}, ringCenter{};
+  bool useRingPlane = false;
+};
+
+// ребром к камере плоскость чудит, тогда тащим по касательной
+bool ringDirection(const EditorView &view, ImVec2 mouse, Vector3D center,
+                   Vector3D axis, Vector3D &direction) {
+  const Vector3D ray = view.ray(mouse);
+  const float angle = ray.cosine(axis);
+  if (std::abs(angle) < 0.1f)
+    return false;
+  const float depth = (center - view.eye).cosine(axis) / angle;
+  if (depth <= 0.0f)
+    return false;
+  direction = (view.eye - center + ray * depth).normalize();
+  return direction.cosine(direction) > 0.5f;
+}
+
+void SceneEditor::update(std::vector<SceneObject> &scene, SceneContext &ctx,
+                         bool focused) {
+  const ImGuiIO &io = ImGui::GetIO();
+  const ImVec2 mouse = io.MousePos;
+  if (!focused || (!ctx.showUI && gesture == Transform)) {
+    gesture = None;
+    dragging = false;
+    return;
+  }
+  if (!interacting() && !(ctx.showUI && io.WantCaptureMouse)) {
+    ctx.camera.distance = std::clamp(ctx.camera.distance - io.MouseWheel * 0.75f,
+                                     2.0f, 50.0f);
+    if (ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2)) {
+      gesture = Orbit;
+      orbitButton = ImGui::IsMouseClicked(1) ? 1 : 2;
+    } else if (ImGui::IsMouseClicked(0)) {
+      orbitButton = 0;
+      gesture = Background;
+      if (ctx.showUI) {
+        const EditorView view(ctx.camera);
+        dragAxis = -1;
+        collapseTo = -1;
+        if (!io.KeyCtrl && editable(scene)) {
+          const Gizmo gizmo(view, scene[active()].getCenter(), rotate);
+          dragAxis = gizmo.hit(mouse, &dragTangent);
+          if (dragAxis >= 0) {
+            gesture = Transform;
+            if (rotate) {
+              ringCenter = scene[active()].getCenter();
+              Vector3D direction;
+              useRingPlane = ringDirection(view, mouse, ringCenter,
+                                           editorAxes[dragAxis], direction);
+            } else {
+              const auto tip = gizmo.points[dragAxis][1];
+              worldPerPixel = gizmo.size / std::hypot(tip.x - gizmo.center.x,
+                                                       tip.y - gizmo.center.y);
+            }
+          }
+        }
+        if (dragAxis < 0) {
+          const int hit = pickObject(scene, view, mouse);
+          if (io.KeyCtrl) {
+            if (hit >= 0)
+              select(hit, true, scene);
+            gesture = None;
+          } else if (hit >= 0) {
+            if (!contains(hit)) {
+              select(hit, false, scene);
+            } else if (selected.size() > 1) {
+              collapseTo = hit;
+              const auto it = std::find(selected.begin(), selected.end(), hit);
+              std::rotate(it, it + 1, selected.end());
+            }
+            if (editable(scene)) {
+              gesture = Transform;
+              const float depth = (view.eye - scene[active()].getCenter()).cosine(view.back);
+              worldPerPixel = depth / (HEIGHT * 0.5f * view.projection.m[5]);
+              planeRight = view.right;
+              planeUp = view.up;
+            } else {
+              gesture = None;
+            }
+          }
+        }
+      }
+    }
+    pressMouse = lastMouse = mouse;
+    dragging = false;
+  }
+  if (!interacting())
+    return;
+  if (!ImGui::IsMouseDown(orbitButton)) {
+    if (ctx.showUI && !dragging && (gesture == Background || (gesture == Transform && collapseTo >= 0)))
+      select(gesture == Background ? -1 : collapseTo, false, scene);
+    gesture = None;
+    dragging = false;
+    return;
+  }
+  if (!ImGui::IsMousePosValid(&mouse))
+    return;
+  if (!dragging && std::hypot(mouse.x - pressMouse.x, mouse.y - pressMouse.y) < 3.0f)
+    return;
+  dragging = true;
+  const ImVec2 previous = lastMouse;
+  const float dx = mouse.x - previous.x, dy = mouse.y - previous.y;
+  lastMouse = mouse;
+  if (dx == 0.0f && dy == 0.0f)
+    return;
+  if (gesture != Transform) {
+    ctx.camera.yaw -= dx * 0.005f;
+    ctx.camera.pitch = std::clamp(ctx.camera.pitch + dy * 0.005f, 0.05f, 1.5f);
+    return;
+  }
+  const float fine = io.KeyShift ? 0.1f : 1.0f;
+  if (dragAxis < 0) {
+    translate(scene, (planeRight * dx - planeUp * dy) * (worldPerPixel * fine));
+  } else if (rotate) {
+    float angle = (dx * dragTangent.x + dy * dragTangent.y) / 72.0f;
+    if (useRingPlane) {
+      const EditorView view(ctx.camera);
+      const Vector3D axis = editorAxes[dragAxis];
+      Vector3D from, to;
+      if (!ringDirection(view, previous, ringCenter, axis, from) ||
+          !ringDirection(view, mouse, ringCenter, axis, to))
+        return;
+      angle = std::atan2(axis.cosine(from.cross_product(to)), from.cosine(to));
+    }
+    if (angle == 0.0f)
+      return;
+    applyRotation(scene, axisRotation(dragAxis, angle * fine));
+  } else {
+    const float along = (dx * dragTangent.x + dy * dragTangent.y) * fine;
+    if (along == 0.0f)
+      return;
+    translate(scene, editorAxes[dragAxis] * (along * worldPerPixel));
+  }
+  ctx.shadowMapDirty = true;
+}
 
 std::vector<int> left_x(HEIGHT, 99999);
 std::vector<int> right_x(HEIGHT, -99999);
@@ -912,25 +1350,25 @@ void draw_line_3d(const Vector3D &world1, const Vector3D &world2,
                   const Matrix_4x4 &viewProj, std::vector<int> &buffer,
                   std::vector<float> &z_buffer, int color,
                   bool useZTest = true) {
-  const float near = 0.01f;
+  const float nearPlane = 0.01f;
   Vector4 p1 = viewProj.multVec4(world1);
   Vector4 p2 = viewProj.multVec4(world2);
 
-  if (p1.w < near && p2.w < near)
+  if (p1.w < nearPlane && p2.w < nearPlane)
     return;
 
-  if (p1.w < near) {
-    float t = (near - p1.w) / (p2.w - p1.w);
+  if (p1.w < nearPlane) {
+    float t = (nearPlane - p1.w) / (p2.w - p1.w);
     p1.x += t * (p2.x - p1.x);
     p1.y += t * (p2.y - p1.y);
     p1.z += t * (p2.z - p1.z);
-    p1.w = near;
-  } else if (p2.w < near) {
-    float t = (near - p2.w) / (p1.w - p2.w);
+    p1.w = nearPlane;
+  } else if (p2.w < nearPlane) {
+    float t = (nearPlane - p2.w) / (p1.w - p2.w);
     p2.x += t * (p1.x - p2.x);
     p2.y += t * (p1.y - p2.y);
     p2.z += t * (p1.z - p2.z);
-    p2.w = near;
+    p2.w = nearPlane;
   }
 
   Vector3D ndc1{p1.x / p1.w, p1.y / p1.w, p1.z / p1.w};
@@ -1292,10 +1730,18 @@ Vector3D projectShadowPoint(const Vector3D &V, const Vector3D &L) {
   return result;
 }
 
+int blendUiPixel(int dst, unsigned src, int alpha) {
+  const int inv = 255 - alpha;
+  const unsigned rb = (src & 0xFF00FFu) * alpha + (dst & 0xFF00FFu) * inv;
+  const unsigned g = (src & 0xFF00u) * alpha + (dst & 0xFF00u) * inv;
+  const unsigned n = rb + ((rb >> 8) & 0xFF00FFu) + 0x010001u;
+  return ((n >> 8) & 0xFF00FFu) | (((g + (g >> 8) + 0x100u) >> 8) & 0xFF00u);
+}
+
 // okay then, lets dance!
 void renderImGuiToBuffer(ImDrawData *draw_data, std::vector<int> &buffer,
                          const unsigned char *font_pixels, int font_w,
-                         int font_h) {
+                         int font_h, ImVec2 white_uv) {
   if (!draw_data)
     return;
 
@@ -1338,6 +1784,34 @@ void renderImGuiToBuffer(ImDrawData *draw_data, std::vector<int> &buffer,
         const float dx0 = (v1.pos.y - v2.pos.y) * inv_area;
         const float dx1 = (v2.pos.y - v0.pos.y) * inv_area;
         const float dx2 = (v0.pos.y - v1.pos.y) * inv_area;
+        // сплошная заливка: зачем тут вообще лазить в атлас?
+        if (v0.col == v1.col && v0.col == v2.col &&
+            v0.uv.x == white_uv.x && v0.uv.y == white_uv.y &&
+            v1.uv.x == white_uv.x && v1.uv.y == white_uv.y &&
+            v2.uv.x == white_uv.x && v2.uv.y == white_uv.y) {
+          const unsigned src = ((v0.col & 0xFFu) << 16) | (v0.col & 0xFF00u) |
+                               ((v0.col >> 16) & 0xFFu);
+          const int alpha = v0.col >> 24;
+          if (!alpha)
+            continue;
+          for (int y = min_y; y <= max_y; ++y) {
+            const float px = min_x + 0.5f, py = y + 0.5f;
+            float w0 = ((v1.pos.x - px) * (v2.pos.y - py) -
+                        (v1.pos.y - py) * (v2.pos.x - px)) * inv_area;
+            float w1 = ((v2.pos.x - px) * (v0.pos.y - py) -
+                        (v2.pos.y - py) * (v0.pos.x - px)) * inv_area;
+            float w2 = 1.0f - w0 - w1;
+            int *row = buffer.data() + y * WIDTH;
+            for (int x = min_x; x <= max_x; ++x) {
+              if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f)
+                row[x] = alpha == 255 ? src : blendUiPixel(row[x], src, alpha);
+              w0 += dx0;
+              w1 += dx1;
+              w2 += dx2;
+            }
+          }
+          continue;
+        }
         const float du0 = dx0 * v0.uv.x + dx1 * v1.uv.x + dx2 * v2.uv.x;
         const float du1 = dx0 * v0.uv.y + dx1 * v1.uv.y + dx2 * v2.uv.y;
         const float du2 = dx0 * ((v0.col >> 0) & 0xFF) +
@@ -1411,6 +1885,63 @@ void renderImGuiToBuffer(ImDrawData *draw_data, std::vector<int> &buffer,
   }
 }
 
+namespace fs = std::filesystem;
+
+fs::path picturesFolder() {
+#ifdef _WIN32
+  PWSTR path = nullptr;
+  const HRESULT result = SHGetKnownFolderPath(FOLDERID_Pictures,
+                                             KF_FLAG_DONT_VERIFY, nullptr, &path);
+  fs::path pictures;
+  if (SUCCEEDED(result) && path)
+    pictures = path;
+  CoTaskMemFree(path);
+  return pictures;
+#else
+  const char *homeEnv = std::getenv("HOME");
+  fs::path home = homeEnv ? homeEnv : "";
+  if (!home.is_absolute()) {
+    const auto *user = getpwuid(getuid());
+    home = user && user->pw_dir ? user->pw_dir : "";
+  }
+  if (!home.is_absolute())
+    return {};
+#ifndef __APPLE__
+  // читаем XDG как текст, никаких фокусов с запуском шелла
+  const char *configEnv = std::getenv("XDG_CONFIG_HOME");
+  fs::path config = configEnv ? configEnv : "";
+  if (!config.is_absolute())
+    config = home / ".config";
+  std::ifstream dirs(config / "user-dirs.dirs");
+  constexpr char key[] = "XDG_PICTURES_DIR=\"";
+  std::string line;
+  while (std::getline(dirs, line)) {
+    const auto start = line.find_first_not_of(" \t");
+    if (start == std::string::npos || line.compare(start, sizeof(key) - 1, key) != 0)
+      continue;
+    size_t i = start + sizeof(key) - 1;
+    const bool relative = line.compare(i, 6, "$HOME/") == 0;
+    if (relative)
+      i += 6;
+    std::string value;
+    while (i < line.size() && line[i] != '"') {
+      if (line[i] == '\\' && i + 1 < line.size())
+        ++i;
+      value += line[i++];
+    }
+    if (i == line.size() || value.empty())
+      continue;
+    const fs::path path(value);
+    if (relative && !path.is_absolute())
+      return home / path;
+    if (!relative && path.is_absolute() && path != home)
+      return path;
+  }
+#endif
+  return home / "Pictures";
+#endif
+}
+
 // genuinely why
 std::string getTimestampFilename() {
   auto now = std::chrono::system_clock::now();
@@ -1422,33 +1953,71 @@ std::string getTimestampFilename() {
 #else
   localtime_r(&now_c, &tm_buf);
 #endif
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      now.time_since_epoch()).count() % 1000;
   std::ostringstream oss;
-  oss << "render_" << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << ".png";
+  oss << "render_" << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << '_'
+      << std::setfill('0') << std::setw(3) << ms;
   return oss.str();
 }
 
-// well that was easy
-bool saveScreenshot(const std::string &filename, const std::vector<int> &buffer,
-                    int width, int height) {
-  std::vector<uint8_t> rgb(width * height *
-                           3); // basically it exepcts [R, G, B] per one pixel
-  for (int i = 0; i < width * height; i++) {
-    Color c = Color::FromHex(buffer[i]);
-    rgb[i * 3] = static_cast<uint8_t>(c.r);
-    rgb[i * 3 + 1] = static_cast<uint8_t>(c.g);
-    rgb[i * 3 + 2] = static_cast<uint8_t>(c.b);
+bool saveScreenshot(const std::vector<int> &buffer, std::string &detail) {
+  const fs::path folder = picturesFolder();
+  if (folder.empty()) {
+    detail = "Could not find your Pictures folder.";
+    return false;
   }
-  return stbi_write_png(filename.c_str(), width, height, 3, rgb.data(),
-                        width * 3) != 0;
+  std::error_code error;
+  fs::create_directories(folder, error);
+  if (error) {
+    detail = folder.u8string() + ": " + error.message();
+    return false;
+  }
+  const std::string stem = getTimestampFilename();
+  fs::path path = folder / (stem + ".png");
+  for (int copy = 1; fs::exists(path, error); ++copy)
+    path = folder / (stem + '_' + std::to_string(copy) + ".png");
+  detail = path.u8string();
+  if (error) {
+    detail += ": " + error.message();
+    return false;
+  }
+
+  // stb хочет RGB по байтам, а не наши хексы
+  std::vector<unsigned char> rgb(buffer.size() * 3);
+  for (size_t i = 0; i < buffer.size(); ++i) {
+    const int color = buffer[i];
+    rgb[i * 3] = static_cast<unsigned char>(color >> 16);
+    rgb[i * 3 + 1] = static_cast<unsigned char>(color >> 8);
+    rgb[i * 3 + 2] = static_cast<unsigned char>(color);
+  }
+  std::ofstream out(path, std::ios::binary);
+  if (!out) {
+    detail += ": could not open for writing.";
+    return false;
+  }
+  const int encoded = stbi_write_png_to_func(
+      [](void *file, void *data, int size) {
+        static_cast<std::ofstream *>(file)->write(static_cast<const char *>(data), size);
+      }, &out, WIDTH, HEIGHT, 3, rgb.data(), WIDTH * 3);
+  out.close();
+  if (!encoded || !out) {
+    fs::remove(path, error);
+    detail += encoded ? ": could not finish writing." : ": PNG encoding failed.";
+    return false;
+  }
+  return true;
 }
 
 int main() {
   setlocale(LC_ALL, "");
 
-  std::vector<int> pixel_buffer(WIDTH * HEIGHT);
+  std::vector<int> scene_buffer(WIDTH * HEIGHT);
+  std::vector<int> pixel_buffer;
   std::vector<float> z_buffer(WIDTH * HEIGHT, 1.0f);
 
   SceneContext ctx;
+  SceneEditor editor;
 
   struct mfb_window *window = mfb_open("PuShadow", WIDTH, HEIGHT);
   if (!window) {
@@ -1492,6 +2061,7 @@ int main() {
 
   mfb_set_target_fps(0);
   mfb_set_keyboard_callback(window, SceneContext::readkeys);
+  mfb_set_active_callback(window, SceneContext::onFocus);
   mfb_set_mouse_move_callback(window, SceneContext::onMouseMove);
   mfb_set_mouse_scroll_callback(window, SceneContext::onMouseScroll);
   mfb_set_mouse_button_callback(window, SceneContext::onMouseButton);
@@ -1520,6 +2090,9 @@ int main() {
   std::vector<Vector3D> shadow_screen_verts;
   std::vector<Vector3D> light_verts;
   auto lastFrame = std::chrono::steady_clock::now();
+  using RenderSettings = std::tuple<float, float, float, float, float, int, bool, bool>;
+  RenderSettings lastSettings{};
+  std::string screenshotStatus, screenshotDetail;
 
   while (true) {
     // still imgui
@@ -1527,19 +2100,26 @@ int main() {
     io.DeltaTime = std::max(
         1.0e-6f, std::chrono::duration<float>(now - lastFrame).count());
     lastFrame = now;
-    bool Screenshot = false;
+    bool screenshot = false;
 
+    ImGui::NewFrame();
+    editor.update(scene, ctx, mfb_is_window_active(window));
     if (ctx.showUI) {
-      ImGui::NewFrame();
       ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
       ImGui::Begin("Scene Controls", nullptr,
                    ImGuiWindowFlags_AlwaysAutoResize);
 
+      ImGui::BeginDisabled(editor.interacting());
       ImGui::Text("FPS: %.1f", io.Framerate);
       ImGui::SameLine();
       ImGui::Text("Press H to hide this menu.");
       if (ImGui::Button("Screenshot", ImVec2(-1.0f, 0))) {
-        Screenshot = true;
+        screenshot = true;
+      }
+      if (!screenshotStatus.empty()) {
+        ImGui::TextUnformatted(screenshotStatus.c_str());
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", screenshotDetail.c_str());
       }
       ImGui::SliderFloat("Light Power", &ctx.light.power, 0.2f, 2.5f);
       if (ImGui::SliderAngle("Sun Pitch", &ctx.light.pitch, 20.0f, 90.0f)) {
@@ -1560,7 +2140,7 @@ int main() {
       ImGui::SameLine();
       ImGui::Checkbox("Show Outlines", &ctx.showOutlines);
       static int spawnCounter = 1;
-      static int selectedObj = 1;
+
 
       float halfBtnWidth =
           (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) *
@@ -1570,7 +2150,7 @@ int main() {
         std::string name = "Box #" + std::to_string(spawnCounter++);
         scene.push_back(SceneObject::CreateBox(name, 3.0f, 1.5f, 2.0f, 0x4ECDC4)
                             .setPosition({0.0f, 0.0f, 0.0f}));
-        selectedObj = (int)scene.size() - 1;
+        editor.select((int)scene.size() - 1, false, scene);
         ctx.shadowMapDirty = true;
       }
       ImGui::SameLine();
@@ -1578,7 +2158,7 @@ int main() {
         std::string name = "Cube #" + std::to_string(spawnCounter++);
         scene.push_back(SceneObject::CreateCube(name, 2.0f, 0x00AEFF)
                             .setPosition({0.0f, 0.0f, 0.0f}));
-        selectedObj = (int)scene.size() - 1;
+        editor.select((int)scene.size() - 1, false, scene);
         ctx.shadowMapDirty = true;
       }
 
@@ -1586,7 +2166,7 @@ int main() {
         std::string name = "Sphere #" + std::to_string(spawnCounter++);
         scene.push_back(SceneObject::CreateSphere(name, 1.5f, 0xFF6B6B)
                             .setPosition({0.0f, 1.5f, 0.0f}));
-        selectedObj = (int)scene.size() - 1;
+        editor.select((int)scene.size() - 1, false, scene);
         ctx.shadowMapDirty = true;
       }
       ImGui::SameLine();
@@ -1594,7 +2174,7 @@ int main() {
         std::string name = "Cylinder #" + std::to_string(spawnCounter++);
         scene.push_back(SceneObject::CreateCylinder(name, 1.0f, 2.0f, 0xA55EEA)
                             .setPosition({0.0f, 0.0f, 0.0f}));
-        selectedObj = (int)scene.size() - 1;
+        editor.select((int)scene.size() - 1, false, scene);
         ctx.shadowMapDirty = true;
       }
 
@@ -1602,7 +2182,7 @@ int main() {
         std::string name = "Pyramid #" + std::to_string(spawnCounter++);
         scene.push_back(SceneObject::CreatePyramid(name, 2.0f, 2.0f, 0xF7B731)
                             .setPosition({0.0f, 0.0f, 0.0f}));
-        selectedObj = (int)scene.size() - 1;
+        editor.select((int)scene.size() - 1, false, scene);
         ctx.shadowMapDirty = true;
       }
       ImGui::SameLine();
@@ -1620,293 +2200,319 @@ int main() {
               SceneObject::ParseOBJ(name, selectedPath, 1.0f, shadow_color);
           if (!loaded.getMesh().vertices.empty()) {
             scene.push_back(std::move(loaded));
-            selectedObj = (int)scene.size() - 1;
+            editor.select((int)scene.size() - 1, false, scene);
             ctx.shadowMapDirty = true;
           }
         }
       }
 
+      ImGui::TextDisabled("Ctrl-click to toggle selection");
       ImGui::BeginChild("Object List", ImVec2(0, 140), true);
       for (int i = 0; i < (int)scene.size(); i++) {
         ImGui::PushID(i);
-        if (ImGui::Selectable(scene[i].getName().c_str(), selectedObj == i)) {
-          selectedObj = i;
-        }
+        if (ImGui::Selectable(scene[i].getName().c_str(), editor.contains(i)))
+          editor.select(i, io.KeyCtrl, scene);
         ImGui::PopID();
       }
       ImGui::EndChild();
 
-      if (selectedObj >= 0 && selectedObj < (int)scene.size()) {
-        SceneObject &obj = scene[selectedObj];
-        if (!obj.getIsLight()) {
-          Vector3D &pos = obj.getPositionRef();
-          Vector3D &scl = obj.getScaleRef();
-          Vector3D &rot = obj.getRotationRef();
+      if (editor.editable(scene)) {
+        const int active = editor.active();
+        SceneObject &obj = scene[active];
+        if (editor.selected.size() > 1)
+          ImGui::Text("%zu selected | Active: %s", editor.selected.size(),
+                      obj.getName().c_str());
 
-          bool moved = false;
-          bool changed = false;
+        if (ImGui::RadioButton("Move handles", !editor.rotate))
+          editor.rotate = false;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Rotate rings", editor.rotate))
+          editor.rotate = true;
+        ImGui::TextDisabled("Shift: fine handle drag | Ctrl-click fields to type");
 
-          moved |= ImGui::SliderFloat("X", &pos.x, -10.0f, 10.0f);
-          moved |= ImGui::SliderFloat("Y", &pos.y, 0.0f, 10.0f);
-          moved |= ImGui::SliderFloat("Z", &pos.z, -10.0f, 10.0f);
-
-          Vector3D prevRot = rot;
-
-          bool rotChanged = false;
-
-          rotChanged |= ImGui::SliderAngle("Rot X", &rot.x, -180.0f, 180.0f);
-          rotChanged |= ImGui::SliderAngle("Rot Y", &rot.y, -180.0f, 180.0f);
-          rotChanged |= ImGui::SliderAngle("Rot Z", &rot.z, -180.0f, 180.0f);
-
-          if (rotChanged) {
-            if (obj.hasVertexBelowFloor(0.0f)) {
-              rot = prevRot;
-            } else {
-              changed = true;
-            }
-          }
-
-          if (obj.getIsBox()) {
-            changed |= ImGui::SliderFloat("Width (X)", &scl.x, 0.2f, 10.0f);
-            changed |= ImGui::SliderFloat("Height (Y)", &scl.y, 0.2f, 10.0f);
-            changed |= ImGui::SliderFloat("Depth (Z)", &scl.z, 0.2f, 10.0f);
-          } else if (ImGui::SliderFloat("Scale", &scl.x, 0.2f, 10.0f)) {
-            scl.y = scl.x;
-            scl.z = scl.x;
-            changed = true;
-          }
-
-          float rgb[3];
-          Color::FromHex(obj.getColor()).ToFloat3(rgb);
-          if (ImGui::ColorEdit3("Color", rgb)) {
-            obj.setColor(Color::FromFloat3(rgb).ToHex());
-          }
-
-          if (moved || changed) {
-            ctx.shadowMapDirty = true;
-          }
-
-          ImGui::Spacing();
-          ImGui::PushStyleColor(ImGuiCol_Button,
-                                ImVec4(0.75f, 0.18f, 0.18f, 1.0f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                                ImVec4(0.88f, 0.24f, 0.24f, 1.0f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                                ImVec4(0.60f, 0.12f, 0.12f, 1.0f));
-          float halfBtnWidth = (ImGui::GetContentRegionAvail().x -
-                                ImGui::GetStyle().ItemSpacing.x) *
-                               0.5f;
-
-          if (ImGui::Button("Delete", ImVec2(halfBtnWidth, 0.0f))) {
-            scene.erase(scene.begin() + selectedObj);
-            if (selectedObj >= (int)scene.size()) {
-              selectedObj = (int)scene.size() - 1;
-            }
-            ctx.shadowMapDirty = true;
-          }
-          ImGui::PopStyleColor(3);
-          ImGui::PushStyleColor(ImGuiCol_Button,
-                                ImVec4(0.18f, 0.48f, 0.75f, 1.0f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                                ImVec4(0.24f, 0.58f, 0.88f, 1.0f));
-          ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                                ImVec4(0.12f, 0.38f, 0.60f, 1.0f));
-          ImGui::SameLine();
-          if (ImGui::Button("Duplicate", ImVec2(halfBtnWidth, 0.0f))) {
-            SceneObject copy = scene[selectedObj];
-
-            std::string new_name =
-                copy.getName() + "_copy #" + std::to_string(scene.size());
-
-            copy.setName(new_name);
-            Vector3D curr_pos = copy.getPosition();
-            copy.setPosition({curr_pos.x + 1.0f, curr_pos.y, curr_pos.z});
-            scene.push_back(copy);
-            ctx.shadowMapDirty = true;
-          }
-          ImGui::PopStyleColor(3);
-        } else {
-          ImGui::TextDisabled("(Sun cannot be deleted or duplicated.)");
+        const Vector3D pos = obj.getPosition();
+        float xyz[] = {pos.x, pos.y, pos.z};
+        if (ImGui::DragFloat3("Position XYZ", xyz, 0.01f, 0.0f, 0.0f, "%.3f")) {
+          editor.translate(scene, Vector3D{xyz[0], xyz[1], xyz[2]} - pos);
+          ctx.shadowMapDirty = true;
         }
+
+        Vector3D &rot = obj.getRotationRef();
+        constexpr float degrees = 180.0f / pi;
+        float angles[] = {rot.x * degrees, rot.y * degrees, rot.z * degrees};
+        if (ImGui::DragFloat3("Rotation XYZ", angles, 0.1f, 0.0f, 0.0f, "%.2f deg")) {
+          const Matrix_4x4 oldOrientation = obj.getOrientation();
+          rot = {angles[0] / degrees, angles[1] / degrees, angles[2] / degrees};
+          editor.applyRotation(scene, obj.getOrientation() * oldOrientation.rotationTranspose(),
+                               active);
+          ctx.shadowMapDirty = true;
+        }
+
+        ImGui::Separator();
+        if (editor.selected.size() > 1)
+          ImGui::TextDisabled("Scale and color edit the active object only.");
+        ImGui::Checkbox("Uniform scale", &editor.uniformScale);
+        const Vector3D scale = obj.getScale();
+        constexpr ImGuiSliderFlags clampScale = ImGuiSliderFlags_AlwaysClamp;
+        if (editor.uniformScale) {
+          float value = scale.x;
+          const float minX = 0.01f * scale.x / std::min({scale.x, scale.y, scale.z});
+          const float maxX = 100.0f * scale.x / std::max({scale.x, scale.y, scale.z});
+          if (ImGui::DragFloat("Scale (proportional)", &value, 0.01f, minX, maxX,
+                               "%.3f", clampScale)) {
+            const float ratio = value / scale.x;
+            obj.setSize(value, scale.y * ratio, scale.z * ratio);
+            ctx.shadowMapDirty = true;
+          }
+        } else {
+          float axes[] = {scale.x, scale.y, scale.z};
+          if (ImGui::DragFloat3("Scale XYZ", axes, 0.01f, 0.01f, 100.0f, "%.3f", clampScale)) {
+            obj.setSize(axes[0], axes[1], axes[2]);
+            ctx.shadowMapDirty = true;
+          }
+        }
+
+        float rgb[3];
+        Color::FromHex(obj.getColor()).ToFloat3(rgb);
+        if (ImGui::ColorEdit3("Color", rgb)) {
+          obj.setColor(Color::FromFloat3(rgb).ToHex());
+          ctx.sceneColorDirty = true;
+        }
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.18f, 0.18f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.24f, 0.24f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.60f, 0.12f, 0.12f, 1.0f));
+        const bool remove = ImGui::Button("Delete", ImVec2(halfBtnWidth, 0));
+        ImGui::PopStyleColor(3);
+        ImGui::SameLine();
+        const bool duplicate = ImGui::Button("Duplicate", ImVec2(halfBtnWidth, 0));
+        if (remove) {
+          std::sort(editor.selected.begin(), editor.selected.end());
+          auto removeIndex = editor.selected.begin();
+          int write = 0;
+          for (int read = 0; read < (int)scene.size(); ++read) {
+            if (removeIndex != editor.selected.end() && read == *removeIndex) {
+              ++removeIndex;
+            } else {
+              if (write != read)
+                scene[write] = std::move(scene[read]);
+              ++write;
+            }
+          }
+          scene.erase(scene.begin() + write, scene.end());
+          editor.select(-1, false, scene);
+          ctx.shadowMapDirty = true;
+        } else if (duplicate) {
+          scene.reserve(scene.size() + editor.selected.size());
+          for (int &index : editor.selected) {
+            SceneObject copy = scene[index];
+            copy.setName(copy.getName() + "_copy #" + std::to_string(spawnCounter++));
+            copy.setPosition(copy.getPosition() + Vector3D{1, 0, 0});
+            index = (int)scene.size();
+            scene.push_back(std::move(copy));
+          }
+          ctx.shadowMapDirty = true;
+        }
+      } else if (editor.active() >= 0) {
+        ImGui::TextDisabled("Use the light controls above to edit the Sun.");
       }
 
+      ImGui::EndDisabled();
       ImGui::End();
     }
 
     // are you done designing yet? (totally not a children of bodom reference)
 
-    std::fill(pixel_buffer.begin(), pixel_buffer.end(), background_color);
-    std::fill(z_buffer.begin(), z_buffer.end(), 1.0f);
+    const EditorView view(ctx.camera);
+    const RenderSettings settings{ctx.camera.yaw, ctx.camera.pitch,
+                                  ctx.camera.distance, FOV_degrees,
+                                  ctx.light.power, background_color,
+                                  ctx.showGrid, ctx.showOutlines};
+    // не гоняем сцену заново, если мышка просто гуляет по менюшке
+    if (ctx.shadowMapDirty || ctx.sceneColorDirty || settings != lastSettings) {
+      lastSettings = settings;
+      ctx.sceneColorDirty = false;
+      std::fill(scene_buffer.begin(), scene_buffer.end(), background_color);
+      std::fill(z_buffer.begin(), z_buffer.end(), 1.0f);
 
-    Matrix_4x4 viewProjection = ctx.camera.getViewProjMatrix();
-    Vector3D camPos = ctx.camera.getPos(); // необходимая подготовка
-    Vector3D lightPos = ctx.light.getPos();
+      const Matrix_4x4 &viewProjection = view.viewProjection;
+      const Vector3D camPos = view.eye;
+      Vector3D lightPos = ctx.light.getPos();
 
-    for (auto &obj : scene) {
-      if (obj.getIsLight()) {
-        obj.setPosition(lightPos);
-        obj.setColor(getSunColor(ctx.light.power));
+      for (auto &obj : scene) {
+        if (obj.getIsLight()) {
+          obj.setPosition(lightPos);
+          obj.setColor(getSunColor(ctx.light.power));
+        }
       }
-    }
 
-    Matrix_4x4 lightVP = getLightViewProj(lightPos, LIGHT_HALF_EXTENT);
+      Matrix_4x4 lightVP = getLightViewProj(lightPos, LIGHT_HALF_EXTENT);
 
-    if (ctx.shadowMapDirty) {
-      std::fill(shadow_map.begin(), shadow_map.end(), 1.0e9f);
+      if (ctx.shadowMapDirty) {
+        std::fill(shadow_map.begin(), shadow_map.end(), 1.0e9f);
 
-      for (const auto &obj : scene) {
-        if (obj.getIsLight())
-          continue;
+        for (const auto &obj : scene) {
+          if (obj.getIsLight())
+            continue;
 
+          const Mesh &mesh = obj.getMesh();
+          Matrix_4x4 model = obj.getModelMatrix();
+
+          const Matrix_4x4 lightMVP = lightVP * model;
+          const size_t vertCount = mesh.vertices.size();
+          light_verts.resize(vertCount);
+          for (size_t i = 0; i < vertCount; i++)
+            light_verts[i] = lightMVP * mesh.vertices[i];
+
+          for (const Triangle &tri : mesh.faces)
+            rasterize_shadow_triangle(&light_verts[tri.v1], &light_verts[tri.v2],
+                                      &light_verts[tri.v3]);
+        }
+        ctx.shadowMapDirty = false;
+      }
+      if (ctx.showGrid) {
+        for (const auto &line : floor_grid) { // пол
+          draw_line_3d(line.start, line.end, viewProjection, scene_buffer,
+                       z_buffer, dot_wireframe_color, true);
+        }
+      }
+      for (const auto &obj : scene) { // обрабатываем каждый объект
         const Mesh &mesh = obj.getMesh();
         Matrix_4x4 model = obj.getModelMatrix();
+        int objColor = obj.getColor();
+        const bool isLight = obj.getIsLight();
+        const Matrix_3x3 normalMatrix = model.normal_matrix();
 
-        const Matrix_4x4 lightMVP = lightVP * model;
-        const size_t vertCount = mesh.vertices.size();
-        light_verts.resize(vertCount);
-        for (size_t i = 0; i < vertCount; i++)
-          light_verts[i] = lightMVP * mesh.vertices[i];
+        const int vertCount = static_cast<int>(mesh.vertices.size());
+        world_verts.resize(vertCount);
+        screen_verts.resize(vertCount);
+        if (!isLight)
+          shadow_screen_verts.resize(vertCount);
 
-        for (const Triangle &tri : mesh.faces)
-          rasterize_shadow_triangle(&light_verts[tri.v1], &light_verts[tri.v2],
-                                    &light_verts[tri.v3]);
-      }
-      ctx.shadowMapDirty = false;
-    }
-    if (ctx.showGrid) {
-      for (const auto &line : floor_grid) { // пол
-        draw_line_3d(line.start, line.end, viewProjection, pixel_buffer,
-                     z_buffer, dot_wireframe_color, true);
-      }
-    }
-    for (const auto &obj : scene) { // обрабатываем каждый объект
-      const Mesh &mesh = obj.getMesh();
-      Matrix_4x4 model = obj.getModelMatrix();
-      int objColor = obj.getColor();
-      const bool isLight = obj.getIsLight();
-      const Matrix_3x3 normalMatrix = model.normal_matrix();
+        render_range(0, vertCount, vertCount / 1024, [&](int i) {
+          world_verts[i] = model * mesh.vertices[i];
+          screen_verts[i] = viewProjection * world_verts[i];
 
-      const int vertCount = static_cast<int>(mesh.vertices.size());
-      world_verts.resize(vertCount);
-      screen_verts.resize(vertCount);
-      if (!isLight)
-        shadow_screen_verts.resize(vertCount);
+          if (isLight)
+            return;
 
-      render_range(0, vertCount, vertCount / 1024, [&](int i) {
-        world_verts[i] = model * mesh.vertices[i];
-        screen_verts[i] = viewProjection * world_verts[i];
+          Vector3D lp = lightVP * world_verts[i];
+          screen_verts[i].lsx = (lp.x + 1.0f) * 0.5f * SHADOW_MAP_SIZE;
+          screen_verts[i].lsy = (1.0f - lp.y) * 0.5f * SHADOW_MAP_SIZE;
+          screen_verts[i].lsz = lp.z;
 
-        if (isLight)
-          return;
+          Vector3D shadowWorld = projectShadowPoint(world_verts[i], lightPos);
+          shadow_screen_verts[i] = viewProjection * shadowWorld;
 
-        Vector3D lp = lightVP * world_verts[i];
-        screen_verts[i].lsx = (lp.x + 1.0f) * 0.5f * SHADOW_MAP_SIZE;
-        screen_verts[i].lsy = (1.0f - lp.y) * 0.5f * SHADOW_MAP_SIZE;
-        screen_verts[i].lsz = lp.z;
+          Vector3D normal = (normalMatrix * mesh.vertexNormals[i]).normalize();
+          Vector3D toLight = (lightPos - world_verts[i]).normalize();
+          // вектора: нормали, к свету, к камере
+          float diffuse = std::max(0.0f, normal.cosine(toLight));
+          // та же логика света, что и в прошлой версии
+          float finalLight = ambient + ctx.light.power * diffuse;
+          if (finalLight < 1.0f) {
+            Vector3D toCamera = (camPos - world_verts[i]).normalize();
+            Vector3D H = (toLight + toCamera).normalize();
+            float specular = std::max(0.0f, normal.cosine(H));
+            for (int power = 1; power < shiny; power *= 2)
+              specular *= specular;
+            finalLight += ctx.light.power * specular;
+          }
+          screen_verts[i].light = std::clamp(finalLight, 0.0f, 1.0f);
+        });
 
-        Vector3D shadowWorld = projectShadowPoint(world_verts[i], lightPos);
-        shadow_screen_verts[i] = viewProjection * shadowWorld;
-
-        Vector3D normal = (normalMatrix * mesh.vertexNormals[i]).normalize();
-        Vector3D toLight = (lightPos - world_verts[i]).normalize();
-        // вектора: нормали, к свету, к камере
-        float diffuse = std::max(0.0f, normal.cosine(toLight));
-        // та же логика света, что и в прошлой версии
-        float finalLight = ambient + ctx.light.power * diffuse;
-        if (finalLight < 1.0f) {
-          Vector3D toCamera = (camPos - world_verts[i]).normalize();
-          Vector3D H = (toLight + toCamera).normalize();
-          float specular = std::max(0.0f, normal.cosine(H));
-          for (int power = 1; power < shiny; power *= 2)
-            specular *= specular;
-          finalLight += ctx.light.power * specular;
+        if (!isLight) {
+          for (const auto &tri : mesh.faces) {
+            if (shadow_screen_verts[tri.v1].inv_w <= 0.0f ||
+                shadow_screen_verts[tri.v1].inv_w > 1.5f ||
+                shadow_screen_verts[tri.v2].inv_w <= 0.0f ||
+                shadow_screen_verts[tri.v2].inv_w > 1.5f ||
+                shadow_screen_verts[tri.v3].inv_w <= 0.0f ||
+                shadow_screen_verts[tri.v3].inv_w > 1.5f)
+              continue;
+            fill_triangle<false>(&shadow_screen_verts[tri.v1],
+                                 &shadow_screen_verts[tri.v2],
+                                 &shadow_screen_verts[tri.v3], scene_buffer,
+                                 z_buffer, floor_shadow_color);
+          }
         }
-        screen_verts[i].light = std::clamp(finalLight, 0.0f, 1.0f);
-      });
 
-      if (!isLight) {
-        for (const auto &tri : mesh.faces) {
-          if (shadow_screen_verts[tri.v1].inv_w <= 0.0f ||
-              shadow_screen_verts[tri.v1].inv_w > 1.5f ||
-              shadow_screen_verts[tri.v2].inv_w <= 0.0f ||
-              shadow_screen_verts[tri.v2].inv_w > 1.5f ||
-              shadow_screen_verts[tri.v3].inv_w <= 0.0f ||
-              shadow_screen_verts[tri.v3].inv_w > 1.5f)
+        for (size_t i = 0; i < mesh.faces.size(); i++) {
+          const Triangle &tri = mesh.faces[i];
+          const Vector3D &faceNormal = mesh.faceNormals[i];
+          if (screen_verts[tri.v1].inv_w <= 0.0f ||
+              screen_verts[tri.v1].inv_w > 1.5f ||
+              screen_verts[tri.v2].inv_w <= 0.0f ||
+              screen_verts[tri.v2].inv_w > 1.5f ||
+              screen_verts[tri.v3].inv_w <= 0.0f ||
+              screen_verts[tri.v3].inv_w > 1.5f) {
             continue;
-          fill_triangle<false>(&shadow_screen_verts[tri.v1],
-                               &shadow_screen_verts[tri.v2],
-                               &shadow_screen_verts[tri.v3], pixel_buffer,
-                               z_buffer, floor_shadow_color);
+          }
+          Vector3D worldFaceNormal = normalMatrix * faceNormal;
+          if (worldFaceNormal.cosine(camPos - world_verts[tri.v1]) <= 0.0f)
+            continue;
+          const Vector3D &la = screen_verts[tri.v1];
+          const Vector3D &lb = screen_verts[tri.v2];
+          const Vector3D &lc = screen_verts[tri.v3];
+          if (isLight) {
+            fill_triangle<false>(&la, &lb, &lc, scene_buffer, z_buffer, objColor);
+            continue;
+          }
+
+          Vector3D toLight = (lightPos - world_verts[tri.v1]).normalize();
+          float faceNdotL =
+              std::clamp(worldFaceNormal.normalize().cosine(toLight), 0.0f, 1.0f);
+          const float lightArea = (lb.lsx - la.lsx) * (lc.lsy - la.lsy) -
+                                  (lb.lsy - la.lsy) * (lc.lsx - la.lsx);
+
+          float lightSlope = 0.0f;
+          if (std::abs(lightArea) > 1e-6f) {
+            const float dzdx = ((lb.lsz - la.lsz) * (lc.lsy - la.lsy) -
+                                (lc.lsz - la.lsz) * (lb.lsy - la.lsy)) /
+                               lightArea;
+            const float dzdy = ((lb.lsx - la.lsx) * (lc.lsz - la.lsz) -
+                                (lc.lsx - la.lsx) * (lb.lsz - la.lsz)) /
+                               lightArea;
+            lightSlope = std::abs(dzdx) + std::abs(dzdy);
+          }
+
+          float faceShadowBias = std::clamp(0.0005f + 1.5f * lightSlope +
+                                                0.001f * (1.0f - faceNdotL),
+                                            0.0005f, 0.02f);
+
+          fill_triangle<true>(&la, &lb, &lc, scene_buffer, z_buffer, objColor,
+                              faceShadowBias);
         }
-      }
-
-      for (size_t i = 0; i < mesh.faces.size(); i++) {
-        const Triangle &tri = mesh.faces[i];
-        const Vector3D &faceNormal = mesh.faceNormals[i];
-        if (screen_verts[tri.v1].inv_w <= 0.0f ||
-            screen_verts[tri.v1].inv_w > 1.5f ||
-            screen_verts[tri.v2].inv_w <= 0.0f ||
-            screen_verts[tri.v2].inv_w > 1.5f ||
-            screen_verts[tri.v3].inv_w <= 0.0f ||
-            screen_verts[tri.v3].inv_w > 1.5f) {
-          continue;
-        }
-        Vector3D worldFaceNormal = normalMatrix * faceNormal;
-        if (worldFaceNormal.cosine(camPos - world_verts[tri.v1]) <= 0.0f)
-          continue;
-        const Vector3D &la = screen_verts[tri.v1];
-        const Vector3D &lb = screen_verts[tri.v2];
-        const Vector3D &lc = screen_verts[tri.v3];
-        if (isLight) {
-          fill_triangle<false>(&la, &lb, &lc, pixel_buffer, z_buffer, objColor);
-          continue;
-        }
-
-        Vector3D toLight = (lightPos - world_verts[tri.v1]).normalize();
-        float faceNdotL =
-            std::clamp(worldFaceNormal.normalize().cosine(toLight), 0.0f, 1.0f);
-        const float lightArea = (lb.lsx - la.lsx) * (lc.lsy - la.lsy) -
-                                (lb.lsy - la.lsy) * (lc.lsx - la.lsx);
-
-        float lightSlope = 0.0f;
-        if (std::abs(lightArea) > 1e-6f) {
-          const float dzdx = ((lb.lsz - la.lsz) * (lc.lsy - la.lsy) -
-                              (lc.lsz - la.lsz) * (lb.lsy - la.lsy)) /
-                             lightArea;
-          const float dzdy = ((lb.lsx - la.lsx) * (lc.lsz - la.lsz) -
-                              (lc.lsx - la.lsx) * (lb.lsz - la.lsz)) /
-                             lightArea;
-          lightSlope = std::abs(dzdx) + std::abs(dzdy);
-        }
-
-        float faceShadowBias = std::clamp(0.0005f + 1.5f * lightSlope +
-                                              0.001f * (1.0f - faceNdotL),
-                                          0.0005f, 0.02f);
-
-        fill_triangle<true>(&la, &lb, &lc, pixel_buffer, z_buffer, objColor,
-                            faceShadowBias);
-      }
-      if (ctx.showOutlines) {
-        if (!Screenshot) {
+        if (ctx.showOutlines) {
           for (const auto &edge : mesh.edges) {
             draw_line_3d(world_verts[edge.v1], world_verts[edge.v2],
-                         viewProjection, pixel_buffer, z_buffer,
+                         viewProjection, scene_buffer, z_buffer,
                          dot_wireframe_color, true);
           }
         }
       }
+
     }
 
     // back to imgui
-    if (Screenshot) {
-      saveScreenshot(getTimestampFilename(), pixel_buffer, WIDTH, HEIGHT);
+    if (screenshot) {
+      const bool saved = saveScreenshot(scene_buffer, screenshotDetail);
+      screenshotStatus = saved ? "Saved to Pictures (hover for path)"
+                               : "Screenshot failed (hover for details)";
     }
+    int *frame = scene_buffer.data();
     if (ctx.showUI) {
+      editor.draw(scene, view);
       ImGui::Render();
+      pixel_buffer = scene_buffer;
       renderImGuiToBuffer(ImGui::GetDrawData(), pixel_buffer, font_pixels,
-                          font_width, font_height);
+                          font_width, font_height, io.Fonts->TexUvWhitePixel);
+      frame = pixel_buffer.data();
+    } else {
+      ImGui::EndFrame();
     }
-    int state = mfb_update_ex(window, pixel_buffer.data(), WIDTH, HEIGHT);
+    int state = mfb_update_ex(window, frame, WIDTH, HEIGHT);
     if (state < 0 || !mfb_wait_sync(window))
       break;
   }

@@ -1,5 +1,6 @@
 #define STBI_WRITE_NO_STDIO
 #define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "ModelImport.h"
 #include "imgui.h"
 #include "stb_image_write.h"
 #include "tinyfiledialogs.h"
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <tuple>
@@ -50,7 +52,6 @@ constexpr int shiny = 128;
 float light_power = 1.0f;
 int dot_wireframe_color = 0x000000;
 int dot_horizon_color = 0xCFCFCF;
-int shadow_color = 0xFFFFFF;
 int background_color = 0xFFFFFF;
 int bulb_color = 0xFFE297;
 int floor_shadow_color = 0x505050;
@@ -58,6 +59,8 @@ int floor_shadow_color = 0x505050;
 
 struct Triangle {
   int v1, v2, v3;
+  int material = -1;
+  std::array<int, 3> uv = {-1, -1, -1};
 };
 
 struct Vector3D {
@@ -245,6 +248,8 @@ int getSunColor(float power) {
 
 struct Mesh {
   std::vector<Vector3D> vertices;
+  std::vector<TexCoord> texCoords;
+  std::vector<SurfaceMaterial> materials;
   std::vector<Triangle> faces;
   std::vector<Vector3D> faceNormals;
   std::vector<Vector3D> vertexNormals;
@@ -329,6 +334,7 @@ private:
   Vector3D position{0, 0, 0};
   std::shared_ptr<Mesh> mesh;
   int color;
+  bool overrideMaterialColor = false;
   bool isLight = false;
   Vector3D rotation{0, 0, 0}; // X, Y, Z. pitch/yaw/roll
 
@@ -395,6 +401,7 @@ public:
   bool getIsLight() const { return isLight; }
   SceneObject &setColor(int newColor) {
     color = newColor;
+    overrideMaterialColor = true;
     return *this;
   }
 
@@ -407,6 +414,13 @@ public:
   Vector3D &getPositionRef() { return position; }
   const Mesh &getMesh() const { return *mesh; }
   int getColor() const { return color; }
+  const SurfaceMaterial *getFaceMaterial(const Triangle &face) const {
+    return face.material >= 0 ? &mesh->materials[face.material] : nullptr;
+  }
+  int getFaceColor(const SurfaceMaterial *material) const {
+    return !overrideMaterialColor && material && material->color >= 0 ? material->color : color;
+  }
+  bool usesMaterialColor() const { return !overrideMaterialColor; }
   Vector3D getPosition() const { return position; }
   Vector3D getScale() const { return scale; }
   Vector3D &getRotationRef() { return rotation; }
@@ -544,91 +558,51 @@ public:
                        {radius * 2.0f, height, radius * 2.0f}, color);
   }
 
-  static SceneObject ParseOBJ(const std::string &name,
-                              const std::string &filepath, float scale = 1.0f,
-                              int color = 0xFFFFFF) {
-
+  static SceneObject LoadModel(const std::string &name,
+                               const std::filesystem::path &filepath,
+                               std::string &error, float scale = 1.0f,
+                               int color = 0xFFFFFF) {
     auto mesh = std::make_shared<Mesh>();
-    std::ifstream file(std::filesystem::u8path(filepath));
-    if (!file.is_open()) {
-      std::cerr << "Failed to open OBJ: " << filepath << ".\n";
-      return SceneObject(name, mesh, {scale, scale, scale}, color);
-    }
-
-    std::string line;
-    while (std::getline(file, line)) {
-      if (line.empty() || line[0] == '#')
-        continue;
-
-      std::istringstream iss(line);
-      std::string prefix;
-      iss >> prefix;
-      if (prefix == "v") {
-        float x, y, z;
-        if (iss >> x >> y >> z) {
-          mesh->vertices.push_back(Vector3D{x, y, z});
-        }
-      } else if (prefix == "f") {
-        std::vector<int> faceIndices;
-        std::string token;
-
-        while (iss >> token) {
-          size_t SlashPos = token.find('/');
-          std::string vStr = (SlashPos == std::string::npos)
-                                 ? token
-                                 : token.substr(0, SlashPos);
-
-          if (vStr.empty())
-            continue;
-
-          int idx = std::stoi(vStr);
-
-          if (idx < 0) {
-            idx = static_cast<int>(mesh->vertices.size()) + idx;
-          } else {
-            idx -= 1;
-          }
-          faceIndices.push_back(idx);
-        }
-
-        for (size_t i = 1; i + 1 < faceIndices.size(); i++) {
-          mesh->faces.push_back(
-              Triangle{faceIndices[0], faceIndices[i], faceIndices[i + 1]});
-        }
-      }
-    }
-
-    // центрируем модель по 0,0,0
+    auto imported = importModel(filepath, error);
+    mesh->vertices.reserve(imported.positions.size());
+    mesh->faces.reserve(imported.faces.size());
+    for (const auto &p : imported.positions)
+      mesh->vertices.push_back({p[0], p[1], p[2]});
+    for (const auto &face : imported.faces)
+      mesh->faces.push_back({face.a, face.b, face.c, face.material, face.uv});
+    mesh->texCoords = std::move(imported.texCoords);
+    mesh->materials = std::move(imported.materials);
 
     if (!mesh->vertices.empty()) {
-      float minX = mesh->vertices[0].x, maxX = minX;
-      float minY = mesh->vertices[0].y, maxY = minY;
-      float minZ = mesh->vertices[0].z, maxZ = minZ;
-
-      for (const auto &v : mesh->vertices) {
-        minX = std::min(minX, v.x);
-        maxX = std::max(maxX, v.x);
-        minY = std::min(minY, v.y);
-        maxY = std::max(maxY, v.y);
-        minZ = std::min(minZ, v.z);
-        maxZ = std::max(maxZ, v.z);
+      const auto &first = imported.positions.front();
+      std::array<double, 3> lo{first[0], first[1], first[2]}, hi = lo;
+      for (const auto &p : imported.positions) {
+        for (int axis = 0; axis < 3; ++axis) {
+          lo[axis] = std::min(lo[axis], static_cast<double>(p[axis]));
+          hi[axis] = std::max(hi[axis], static_cast<double>(p[axis]));
+        }
       }
-
-      float maxExtent = std::max({maxX - minX, maxY - minY, maxZ - minZ});
-      float normScale = (maxExtent > 1e-6f) ? (1.0f / maxExtent) : 1.0f;
-
-      float centerX = (minX + maxX) * 0.5f;
-      float centerZ = (minZ + maxZ) * 0.5f;
+      const double extent = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+      const double norm = extent > 1e-6 ? 1.0 / extent : 1.0;
+      const double centerX = (lo[0] + hi[0]) * 0.5, centerZ = (lo[2] + hi[2]) * 0.5;
       for (auto &v : mesh->vertices) {
-        v.x = (v.x - centerX) * normScale;
-        v.y = (v.y - minY) * normScale;
-        v.z = (v.z - centerZ) * normScale;
+        v.x = (v.x - centerX) * norm;
+        v.y = (v.y - lo[1]) * norm;
+        v.z = (v.z - centerZ) * norm;
       }
+      mesh->computeNormals();
+      mesh->computeEdges();
     }
-
-    mesh->computeNormals();
-    mesh->computeEdges();
     return SceneObject(name, mesh, {scale, scale, scale}, color);
+  }
+
+  static SceneObject ParseOBJ(const std::string &name, const std::string &filepath,
+                              float scale = 1.0f, int color = 0xFFFFFF) {
+    std::string error;
+    auto object = LoadModel(name, std::filesystem::u8path(filepath), error, scale, color);
+    if (!error.empty())
+      std::cerr << "Failed to import " << filepath << ": " << error << '\n';
+    return object;
   }
 
 };
@@ -1561,7 +1535,9 @@ void analyze_line(const Vector3D *dot1, const Vector3D *dot2) {
 template <bool useShadowMap>
 void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
                    std::vector<int> &buffer, std::vector<float> &z_buffer,
-                   int color, float shadowBias = 0.0f) {
+                   int color, float shadowBias = 0.0f,
+                   const SurfaceMaterial *texture = nullptr,
+                   const std::array<TexCoord, 3> &uv = {}) {
 
   int screen_y1 = (int)((1.0f - d1->y) * 0.5f * HEIGHT);
   int screen_y2 = (int)((1.0f - d2->y) * 0.5f * HEIGHT);
@@ -1585,6 +1561,34 @@ void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
   analyze_line<useShadowMap>(d2, d3);
 
   const Color baseColor = Color::FromHex(color);
+
+  std::array<float, 3> texOrigin{}, texDx{}, texDy{};
+  if constexpr (useShadowMap) {
+    if (texture) {
+      const float x2 = (d2->x - d1->x) * WIDTH * 0.5f;
+      const float x3 = (d3->x - d1->x) * WIDTH * 0.5f;
+      const float y2 = (d1->y - d2->y) * HEIGHT * 0.5f;
+      const float y3 = (d1->y - d3->y) * HEIGHT * 0.5f;
+      const float area = x2 * y3 - x3 * y2;
+      if (std::abs(area) < 1e-6f) {
+        texture = nullptr;
+      } else {
+        const float originX = (1.0f + d1->x) * WIDTH * 0.5f;
+        const float originY = (1.0f - d1->y) * HEIGHT * 0.5f;
+        const Vector3D *verts[] = {d1, d2, d3};
+        const float invArea = 1.0f / area;
+        for (int k = 0; k < 3; ++k) {
+          float values[3];
+          for (int i = 0; i < 3; ++i)
+            values[i] = verts[i]->inv_w * (k == 0 ? uv[i].u : k == 1 ? uv[i].v : 1.0f);
+          const float b = values[1] - values[0], c = values[2] - values[0];
+          texDx[k] = (b * y3 - c * y2) * invArea;
+          texDy[k] = (x2 * c - x3 * b) * invArea;
+          texOrigin[k] = values[0] - originX * texDx[k] - originY * texDy[k];
+        }
+      }
+    }
+  }
 
   const int rows = max_y - min_y + 1;
   const int pixels_per_job = useShadowMap ? 32768 : 131072;
@@ -1636,6 +1640,11 @@ void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
       cur_lsz = left_lsz[y] + lsz_delta * offset;
     }
 
+    std::array<float, 3> texRow{};
+    if (texture) {
+      for (int k = 0; k < 3; ++k)
+        texRow[k] = texOrigin[k] + y * texDy[k];
+    }
     int row_offset = y * WIDTH;
     for (int x = render_start; x <= render_end; x++) {
       int idx = row_offset + x;
@@ -1668,7 +1677,19 @@ void fill_triangle(const Vector3D *d1, const Vector3D *d2, const Vector3D *d3,
         }
 
         float l = std::clamp(current_light * w, 0.1f, 1.0f) * shadow_factor;
-        buffer[idx] = baseColor.Saturate(l).ToHex();
+        Color albedo = baseColor;
+        if (texture) {
+          const float q = texRow[2] + x * texDx[2];
+          if (q > 0.0f) {
+            const float invQ = 1.0f / q;
+            const auto texel = Color::FromHex(texture->sample(
+                (texRow[0] + x * texDx[0]) * invQ,
+                (texRow[1] + x * texDx[1]) * invQ));
+            albedo = {baseColor.r * texel.r / 255, baseColor.g * texel.g / 255,
+                      baseColor.b * texel.b / 255};
+          }
+        }
+        buffer[idx] = albedo.Saturate(l).ToHex();
       }
       current_light += light_delta;
       current_z += z_delta;
@@ -2018,6 +2039,9 @@ int main() {
 
   SceneContext ctx;
   SceneEditor editor;
+  std::vector<SceneObject> clipboard;
+  int spawnCounter = 1;
+  std::string modelImportError;
 
   struct mfb_window *window = mfb_open("PuShadow", WIDTH, HEIGHT);
   if (!window) {
@@ -2100,7 +2124,7 @@ int main() {
     io.DeltaTime = std::max(
         1.0e-6f, std::chrono::duration<float>(now - lastFrame).count());
     lastFrame = now;
-    bool screenshot = false;
+    bool screenshot = false, remove = false, duplicate = false;
 
     ImGui::NewFrame();
     editor.update(scene, ctx, mfb_is_window_active(window));
@@ -2139,8 +2163,6 @@ int main() {
       ImGui::Checkbox("Show Grid", &ctx.showGrid);
       ImGui::SameLine();
       ImGui::Checkbox("Show Outlines", &ctx.showOutlines);
-      static int spawnCounter = 1;
-
 
       float halfBtnWidth =
           (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) *
@@ -2186,19 +2208,16 @@ int main() {
         ctx.shadowMapDirty = true;
       }
       ImGui::SameLine();
-      if (ImGui::Button("+ OBJ", ImVec2(halfBtnWidth, 0))) {
-        const char *filterPatterns[1] = {"*.obj"};
-        const char *selectedPath =
-            tinyfd_openFileDialog("Select an OBJ model", "", 1, filterPatterns,
-                                  "Wavefront OBJ (*.obj)", 0);
+      if (ImGui::Button("+ Model", ImVec2(halfBtnWidth, 0))) {
+        const char *selectedPath = tinyfd_openFileDialog(
+            "Select a 3D model", "", static_cast<int>(std::size(modelFilePatterns)),
+            modelFilePatterns, "3D models (OBJ, glTF, GLB, FBX, DAE, PLY, STL)", 0);
         if (selectedPath != nullptr) {
-          std::string filename =
-              std::filesystem::u8path(selectedPath).stem().u8string();
-          std::string name = filename + " #" + std::to_string(spawnCounter++);
-
-          SceneObject loaded =
-              SceneObject::ParseOBJ(name, selectedPath, 1.0f, shadow_color);
-          if (!loaded.getMesh().vertices.empty()) {
+          const auto path = std::filesystem::u8path(selectedPath);
+          const std::string name = path.stem().u8string() + " #" + std::to_string(spawnCounter);
+          SceneObject loaded = SceneObject::LoadModel(name, path, modelImportError);
+          if (modelImportError.empty()) {
+            ++spawnCounter;
             scene.push_back(std::move(loaded));
             editor.select((int)scene.size() - 1, false, scene);
             ctx.shadowMapDirty = true;
@@ -2206,6 +2225,11 @@ int main() {
         }
       }
 
+      if (!modelImportError.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1.0f), "Model import failed");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", modelImportError.c_str());
+      }
       ImGui::TextDisabled("Ctrl-click to toggle selection");
       ImGui::BeginChild("Object List", ImVec2(0, 140), true);
       for (int i = 0; i < (int)scene.size(); i++) {
@@ -2283,43 +2307,59 @@ int main() {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.18f, 0.18f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.24f, 0.24f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.60f, 0.12f, 0.12f, 1.0f));
-        const bool remove = ImGui::Button("Delete", ImVec2(halfBtnWidth, 0));
+        remove = ImGui::Button("Delete", ImVec2(halfBtnWidth, 0));
         ImGui::PopStyleColor(3);
         ImGui::SameLine();
-        const bool duplicate = ImGui::Button("Duplicate", ImVec2(halfBtnWidth, 0));
-        if (remove) {
-          std::sort(editor.selected.begin(), editor.selected.end());
-          auto removeIndex = editor.selected.begin();
-          int write = 0;
-          for (int read = 0; read < (int)scene.size(); ++read) {
-            if (removeIndex != editor.selected.end() && read == *removeIndex) {
-              ++removeIndex;
-            } else {
-              if (write != read)
-                scene[write] = std::move(scene[read]);
-              ++write;
-            }
-          }
-          scene.erase(scene.begin() + write, scene.end());
-          editor.select(-1, false, scene);
-          ctx.shadowMapDirty = true;
-        } else if (duplicate) {
-          scene.reserve(scene.size() + editor.selected.size());
-          for (int &index : editor.selected) {
-            SceneObject copy = scene[index];
-            copy.setName(copy.getName() + "_copy #" + std::to_string(spawnCounter++));
-            copy.setPosition(copy.getPosition() + Vector3D{1, 0, 0});
-            index = (int)scene.size();
-            scene.push_back(std::move(copy));
-          }
-          ctx.shadowMapDirty = true;
-        }
+        duplicate = ImGui::Button("Duplicate", ImVec2(halfBtnWidth, 0));
       } else if (editor.active() >= 0) {
         ImGui::TextDisabled("Use the light controls above to edit the Sun.");
       }
 
       ImGui::EndDisabled();
       ImGui::End();
+    }
+
+    bool paste = false;
+    if (mfb_is_window_active(window) && !editor.interacting() &&
+        !io.WantCaptureKeyboard && !ImGui::IsAnyItemActive()) {
+      if (editor.editable(scene) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) {
+        clipboard.clear();
+        for (int index : editor.selected)
+          clipboard.push_back(scene[index]);
+      }
+      paste = !clipboard.empty() && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V);
+      remove |= editor.editable(scene) &&
+                (ImGui::IsKeyChordPressed(ImGuiKey_Delete) ||
+                 ImGui::IsKeyChordPressed(ImGuiKey_Backspace));
+    }
+    if (remove) {
+      std::sort(editor.selected.begin(), editor.selected.end());
+      auto removeIndex = editor.selected.begin();
+      int write = 0;
+      for (int read = 0; read < (int)scene.size(); ++read) {
+        if (removeIndex != editor.selected.end() && read == *removeIndex) {
+          ++removeIndex;
+        } else {
+          if (write != read)
+            scene[write] = std::move(scene[read]);
+          ++write;
+        }
+      }
+      scene.erase(scene.begin() + write, scene.end());
+      editor.select(-1, false, scene);
+      ctx.shadowMapDirty = true;
+    } else if (duplicate || paste) {
+      const size_t count = paste ? clipboard.size() : editor.selected.size();
+      scene.reserve(scene.size() + count);
+      editor.selected.resize(count);
+      for (size_t i = 0; i < count; ++i) {
+        SceneObject copy = paste ? clipboard[i] : scene[editor.selected[i]];
+        copy.setName(copy.getName() + "_copy #" + std::to_string(spawnCounter++));
+        copy.setPosition(copy.getPosition() + Vector3D{1, 0, 0});
+        editor.selected[i] = (int)scene.size();
+        scene.push_back(std::move(copy));
+      }
+      ctx.shadowMapDirty = true;
     }
 
     // are you done designing yet? (totally not a children of bodom reference)
@@ -2450,7 +2490,9 @@ int main() {
             continue;
           }
           Vector3D worldFaceNormal = normalMatrix * faceNormal;
-          if (worldFaceNormal.cosine(camPos - world_verts[tri.v1]) <= 0.0f)
+          const auto *material = obj.getFaceMaterial(tri);
+          if ((!material || !material->twoSided) &&
+              worldFaceNormal.cosine(camPos - world_verts[tri.v1]) <= 0.0f)
             continue;
           const Vector3D &la = screen_verts[tri.v1];
           const Vector3D &lb = screen_verts[tri.v2];
@@ -2481,8 +2523,15 @@ int main() {
                                                 0.001f * (1.0f - faceNdotL),
                                             0.0005f, 0.02f);
 
-          fill_triangle<true>(&la, &lb, &lc, scene_buffer, z_buffer, objColor,
-                              faceShadowBias);
+          std::array<TexCoord, 3> uv;
+          const SurfaceMaterial *texture = nullptr;
+          if (obj.usesMaterialColor() && material && material->texture && tri.uv[0] >= 0) {
+            texture = material;
+            for (int corner = 0; corner < 3; ++corner)
+              uv[corner] = mesh.texCoords[tri.uv[corner]];
+          }
+          fill_triangle<true>(&la, &lb, &lc, scene_buffer, z_buffer,
+                              obj.getFaceColor(material), faceShadowBias, texture, uv);
         }
         if (ctx.showOutlines) {
           for (const auto &edge : mesh.edges) {

@@ -11,7 +11,7 @@ The project features dynamic 3D rotations, perspective projection, scanline rast
 1. **Pure Software Rasterization**: Custom implementation of *Bresenham's line algorithm* for wireframes and polygon edge profiling.
 2. **Advanced Blinn-Phong Shading**: Real-time computation of vertex and face normals to calculate realistic specular highlights (`shiny = 128.0f`) and diffuse light attenuation.
 3. **Custom Linear Algebra Pipeline**: Built-in 3D vector maths (`Vector3D` cross products, normalization, dot products) and a 4x4 Matrix operations system (`Matrix_4x4`) for scalable PVM (Projection-View-Model) transformations.
-4. **Interactive Scene Editor (Dear ImGui)**: Spawn primitives (`Box`, `Cube`, `Sphere`, `Cylinder`, `Pyramid`), load external `.obj` models via native OS file dialogs (`tinyfiledialogs`), adjust transforms/colors/FOV/sun angles, and toggle grid or outlines in real time.
+4. **Interactive Scene Editor (Dear ImGui)**: Spawn primitives (`Box`, `Cube`, `Sphere`, `Cylinder`, `Pyramid`), import 3D models with materials and textures via native OS file dialogs (`tinyfiledialogs`), adjust transforms/colors/FOV/sun angles, and toggle grid or outlines in real time.
 5. **Lightweight Framebuffer**: Utilizes `MiniFB` only as a fast, cross-platform bridge to display the image.
 6. **Clean PNG Export**: One-click timestamped PNG rendering ('stb_image_write') that captures the pure 3D viewport without UI clutter.
 7. **Executable files**: Creates an executable on your desktop you can move around.
@@ -37,6 +37,8 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 
 > **Select:** Left-click an object in the viewport or object list. `Ctrl` + click toggles it in the selection. Click empty space to clear the selection.
 >
+> **Copy/paste/delete:** `Ctrl+C` copies the selection, `Ctrl+V` pastes duplicates, and `Backspace` or `Delete` removes the selection. The Sun cannot be copied or deleted.
+>
 > **Move:** Drag a selected object to move the whole selection in the camera plane. Choose **Move handles** and drag an X, Y, or Z arrow to constrain movement to that world axis.
 >
 > **Rotate:** Choose **Rotate rings** and drag a colored ring. Each selected object rotates around its own center, without orbiting the active object. Hold `Shift` while dragging a handle or object for finer control.
@@ -51,13 +53,28 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 >
 > `H` — Toggle **Scene Controls UI** menu (hide it for clean viewing).
 >
-> `UI Panel` — Spawn objects, duplicate or delete the selection, load `.obj` files, tweak lighting/FOV, toggle Grid/Outlines, and export clean PNG screenshots to your system’s **Pictures** folder (hover over the save status to see the full path).
+> `UI Panel` — Spawn objects, duplicate or delete the selection, import 3D models with **+ Model**, tweak lighting/FOV, toggle Grid/Outlines, and export clean PNG screenshots to your system’s **Pictures** folder (hover over the save status to see the full path).
+>
+### Supported model formats
+
+| Format | Imported surface data |
+| --- | --- |
+| Wavefront (`.obj`) | MTL diffuse color (`Kd`) and diffuse texture (`map_Kd`) |
+| glTF 2.0 (`.gltf`, `.glb`) | Base-color factor and texture, including embedded images |
+| Autodesk FBX (`.fbx`) | Diffuse/base color and texture, including supported embedded images |
+| COLLADA (`.dae`) | Diffuse color and texture |
+| PLY (`.ply`) | Mesh geometry, plus a diffuse texture when the file provides UVs and a `TextureFile` reference |
+| STL (`.stl`) | Mesh geometry only; standard STL has no materials or textures |
+
+Keep external textures, `.mtl` files, and glTF `.bin` files in the paths referenced by the model. For OBJ, a same-named `.mtl` with one material is also recognized when there is no `mtllib` directive. PNG and JPEG are recommended for textures. If a texture is missing or unreadable, the mesh still loads with its base color. Editing **Color** replaces imported colors and textures on that object.
+
+PuShadow imports static meshes and shades them with its existing Blinn–Phong lighting. Animation, transparency, and additional material maps such as normal and metallic/roughness maps are not rendered.
 
 ---
 
 ### 🚀 Compilation & Launch / Компиляция и запуск
 
-You need CMake 3.15+ and a C++17 compiler. OpenMP is optional: it is enabled by default on Linux when supported, and disabled by default on Windows. To compare both modes, configure with `-DPUSHADOW_ENABLE_OPENMP=ON` or `-DPUSHADOW_ENABLE_OPENMP=OFF`. Use a Release build for FPS comparisons.
+You need CMake 3.22+ and a C++17 compiler. The first configure downloads pinned Assimp and stb sources; the published app does not need those downloads at runtime. OpenMP is optional: it is enabled by default on Linux when supported, and disabled by default on Windows. To compare both modes, configure with `-DPUSHADOW_ENABLE_OPENMP=ON` or `-DPUSHADOW_ENABLE_OPENMP=OFF`. Use a Release build for FPS comparisons.
 
 #### Linux
 
@@ -69,7 +86,7 @@ cmake --build build
 
 ```
 
-*(Note: On Linux, `tinyfiledialogs` uses `zenity` or `kdialog` at runtime for the native `.obj` file picker.)*
+*(Note: On Linux, `tinyfiledialogs` uses `zenity` or `kdialog` at runtime for the native model file picker.)*
 
 #### Windows (PowerShell / MinGW)
 
@@ -80,6 +97,14 @@ cmake -S . -B build-windows -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-windows --parallel
 ```
 The build produces `build-windows/PuShadow.exe` and places a copy and a `PuShadow.lnk` shortcut on your Windows Desktop. Set `-DCUSTOM_OUTPUT_DIR="C:/path/to/folder"` during configuration to publish both files to a different folder. After installation, feel free to remove the cloned folder.
+
+To build and run the import regression tests:
+
+```bash
+cmake -S . -B build -DPUSHADOW_BUILD_TESTS=ON
+cmake --build build --target model_import_tests
+ctest --test-dir build --output-on-failure
+```
 
 <details> <summary><b>Old versions.</b></summary>
     
@@ -114,7 +139,7 @@ CreateCube(name, size, color);                 // box with equal edges
 CreateSphere(name, radius, color);             // bol
 CreateCylinder(name, radius, height, color);
 CreatePyramid(name, baseSize, height, color);
-ParseOBJ(name, filepath, scale, color);        // auto-centers and grounds the mesh at y = 0
+LoadModel(name, filepath, error, scale, color); // auto-centers and grounds the mesh at y = 0
 ```
 
 > Chainable modifiers:

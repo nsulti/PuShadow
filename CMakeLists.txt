@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.22)
 project(PuShadow LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -27,6 +27,45 @@ if(WIN32)
   set(MINIFB_USE_OPENGL_API OFF CACHE BOOL "Use OpenGL in MiniFB" FORCE)
 endif()
 add_subdirectory(dependencies/minifb EXCLUDE_FROM_ALL)
+
+include(FetchContent)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+
+set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF CACHE BOOL "" FORCE)
+foreach(format OBJ GLTF FBX COLLADA PLY STL)
+  set(ASSIMP_BUILD_${format}_IMPORTER ON CACHE BOOL "" FORCE)
+endforeach()
+set(ASSIMP_NO_EXPORT ON CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ASSIMP_INSTALL OFF CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "" FORCE)
+FetchContent_Declare(assimp
+  URL https://codeload.github.com/assimp/assimp/tar.gz/refs/tags/v6.0.4
+  URL_HASH SHA256=afa5487efdd285661afa842c85187cd8c541edad92e8d4aa85be4fca7476eccc
+)
+FetchContent_Declare(stb
+  URL https://codeload.github.com/nothings/stb/tar.gz/f0569113c93ad095470c54bf34a17b36646bbbb5
+  URL_HASH SHA256=4d05c96640ae3a8cbdafdad8d344b50ce610802f78aee80154acdb8e266282e0
+)
+FetchContent_MakeAvailable(assimp stb)
+
+add_library(model_import STATIC src/ModelImport.cpp)
+target_include_directories(model_import PRIVATE ${stb_SOURCE_DIR})
+target_link_libraries(model_import PRIVATE assimp::assimp)
+
+option(PUSHADOW_BUILD_TESTS "Build PuShadow's tests" OFF)
+if(PUSHADOW_BUILD_TESTS)
+  enable_testing()
+  add_executable(model_import_tests tests/ModelImportTests.cpp)
+  target_include_directories(model_import_tests PRIVATE src)
+  target_link_libraries(model_import_tests PRIVATE model_import)
+  add_test(NAME model_import COMMAND model_import_tests
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/triangle.gltf"
+    "${CMAKE_CURRENT_BINARY_DIR}/model-import-fixtures")
+endif()
 
 set(
   APP_SOURCES
@@ -68,6 +107,7 @@ endif()
 target_link_libraries(PuShadow PRIVATE
     minifb
     imgui
+    model_import
 )
 
 if(WIN32)

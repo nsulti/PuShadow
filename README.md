@@ -180,17 +180,28 @@ This project is licensed under the **GNU GPLv3** — free to fork, hack, break, 
 
 ### ⚡ UI & Render Screenshots (before update, the new version includes FPS. But I'm too lazy to update the screenshots...So there's that.)
 
-<img width="1274" height="948" alt="image_37da6771dd49721c" src="https://github.com/user-attachments/assets/6b632f8e-8864-4e54-bb50-79031d08f640" />
+
+
+
+
+<img width="1260" height="952" alt="image_8cb9bb533d0535d2" src="https://github.com/user-attachments/assets/56c32f17-9fd3-46f3-8559-5a960d73947f" />
 
 #### Empty scene
 
-<img width="1253" height="950" alt="image_afc705b481964dea" src="https://github.com/user-attachments/assets/d95b8fdd-7446-480a-a803-444add9fe564" />
+<img width="1208" height="932" alt="image_8fe35ca2b8bc2bb3" src="https://github.com/user-attachments/assets/67e354eb-7435-4f0b-8f82-5f4a8696a0d2" />
 
 #### Pusheen, outline, no render screenshot
 
-<img width="1280" height="960" alt="render_20261211_221913" src="https://github.com/user-attachments/assets/972b8790-ccbc-45b2-b92b-d165bfd2c642" />
+<img width="1280" height="960" alt="render_20261214_173431_412" src="https://github.com/user-attachments/assets/6de0e667-d173-4d55-9f23-4854e9e4b227" />
 
 #### Pusheen, colored, render screenshot. (Removes UI & Outlines. Removing grid is up to user.)
+
+<img width="1280" height="960" alt="render_20261214_173922_115" src="https://github.com/user-attachments/assets/b8ca56a5-a509-4f15-aff9-ab5c99e95d6f" />
+
+### 1 million (not entirely, ~958k) polygon model, render.
+
+
+
 
 **A small optimization: for big poly objects turn off outline mode. You won't regret it.**
 

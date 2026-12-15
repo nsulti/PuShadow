@@ -336,6 +336,8 @@ private:
   int color;
   bool overrideMaterialColor = false;
   bool isLight = false;
+  std::string type = "custom";
+  std::filesystem::path sourcePath;
   Vector3D rotation{0, 0, 0}; // X, Y, Z. pitch/yaw/roll
 
   Vector3D scaledMeshCenter() const {
@@ -422,8 +424,21 @@ public:
 
   SceneObject &setLight(bool val) {
     isLight = val;
+    if (val && type == "custom")
+      type = "sphere";
     return *this;
   }
+  SceneObject &setType(std::string value) {
+    type = std::move(value);
+    return *this;
+  }
+  SceneObject &setSourcePath(std::filesystem::path value) {
+    sourcePath = std::move(value);
+    return *this;
+  }
+  const std::string &getType() const { return type; }
+  const std::filesystem::path &getSourcePath() const { return sourcePath; }
+  bool hasColorOverride() const { return overrideMaterialColor; }
   bool getIsLight() const { return isLight; }
   SceneObject &setColor(int newColor) {
     color = newColor;
@@ -469,11 +484,11 @@ public:
       unitBox->computeEdges();
     }
 
-    return SceneObject(name, unitBox, {w, h, d}, color);
+    return SceneObject(name, unitBox, {w, h, d}, color).setType("box");
   }
   static SceneObject CreateCube(const std::string &name, float size,
                                 int color = 0x00AEFF) {
-    return CreateBox(name, size, size, size, color);
+    return CreateBox(name, size, size, size, color).setType("cube");
   }
 
   static SceneObject CreateSphere(const std::string &name, float radius,
@@ -516,7 +531,7 @@ public:
 
       unitSphere->computeNormals();
     }
-    return SceneObject(name, unitSphere, {radius, radius, radius}, color);
+    return SceneObject(name, unitSphere, {radius, radius, radius}, color).setType("sphere");
   }
 
   static SceneObject CreatePyramid(const std::string &name, float baseSize,
@@ -539,7 +554,7 @@ public:
       unitPyramid->computeEdges();
     }
 
-    return SceneObject(name, unitPyramid, {baseSize, height, baseSize}, color);
+    return SceneObject(name, unitPyramid, {baseSize, height, baseSize}, color).setType("pyramid");
   }
 
   static SceneObject CreateCylinder(const std::string &name, float radius,
@@ -580,7 +595,7 @@ public:
     }
 
     return SceneObject(name, unitCylinder,
-                       {radius * 2.0f, height, radius * 2.0f}, color);
+                       {radius * 2.0f, height, radius * 2.0f}, color).setType("cylinder");
   }
 
   static SceneObject LoadModel(const std::string &name,
@@ -618,7 +633,8 @@ public:
       mesh->computeNormals();
       mesh->computeEdges();
     }
-    return SceneObject(name, mesh, {scale, scale, scale}, color);
+    return SceneObject(name, mesh, {scale, scale, scale}, color)
+        .setType("model").setSourcePath(filepath);
   }
 
   static SceneObject ParseOBJ(const std::string &name, const std::string &filepath,
@@ -711,7 +727,6 @@ struct SceneContext {
   bool showOutlines = true;
 
   static void onMouseMove(struct mfb_window *window, int x, int y) {
-    // окошко растянули, а буфер-то остался прежним
     const unsigned width = mfb_get_window_width(window);
     const unsigned height = mfb_get_window_height(window);
     if (width && height)
@@ -2007,6 +2022,121 @@ std::string getTimestampFilename() {
   return oss.str();
 }
 
+bool saveScene(const fs::path &path, const std::vector<SceneObject> &scene,
+               const SceneContext &ctx, std::string &error) {
+  std::ofstream out(path);
+  if (!out) {
+    error = "Could not open scene file for writing: " + path.u8string();
+    return false;
+  }
+  out << "PUSHADOW 1\n" << std::setprecision(9)
+      << ctx.light.yaw << ' ' << ctx.light.pitch << ' ' << ctx.light.distance << ' '
+      << ctx.light.power << ' ' << ctx.camera.yaw << ' ' << ctx.camera.pitch << ' '
+      << ctx.camera.distance << ' ' << FOV_degrees << ' ' << background_color << ' '
+      << ctx.showGrid << ' ' << ctx.showOutlines << '\n' << scene.size() << '\n';
+  for (const auto &obj : scene) {
+    const auto p = obj.getPosition(), s = obj.getScale(), r = obj.getRotation();
+    out << std::quoted(obj.getType()) << ' ' << std::quoted(obj.getName()) << ' '
+        << std::quoted(obj.getSourcePath().u8string()) << ' '
+        << p.x << ' ' << p.y << ' ' << p.z << ' ' << s.x << ' ' << s.y << ' '
+        << s.z << ' ' << r.x << ' ' << r.y << ' ' << r.z << ' '
+        << obj.getColor() << ' ' << obj.hasColorOverride() << ' '
+        << obj.getIsLight() << '\n';
+  }
+  if (!out) {
+    error = "Could not finish writing scene file: " + path.u8string();
+    return false;
+  }
+  error.clear();
+  return true;
+}
+
+bool loadScene(const fs::path &path, std::vector<SceneObject> &scene,
+               SceneContext &ctx, std::string &error) {
+  std::ifstream in(path);
+  std::string header;
+  int version;
+  if (!(in >> header >> version) || header != "PUSHADOW" || version != 1) {
+    error = "Invalid or unsupported scene file: " + path.u8string();
+    return false;
+  }
+  float yaw, pitch, lightDistance, power, cameraYaw, cameraPitch, cameraDistance, fov;
+  int bg;
+  bool grid, outlines;
+  size_t count;
+  if (!(in >> yaw >> pitch >> lightDistance >> power >> cameraYaw >> cameraPitch
+        >> cameraDistance >> fov >> bg >> grid >> outlines >> count) || count > 100000) {
+    error = "Invalid scene data: " + path.u8string();
+    return false;
+  }
+  std::vector<SceneObject> loaded;
+  loaded.reserve(count);
+  std::string warnings;
+  for (size_t i = 0; i < count; ++i) {
+    std::string type, name, source;
+    Vector3D p, s, r;
+    int color;
+    bool overrideColor, light;
+    if (!(in >> std::quoted(type) >> std::quoted(name) >> std::quoted(source)
+          >> p.x >> p.y >> p.z >> s.x >> s.y >> s.z >> r.x >> r.y >> r.z
+          >> color >> overrideColor >> light)) {
+      error = "Invalid object data in scene file: " + path.u8string();
+      return false;
+    }
+    SceneObject obj = [&]() {
+      if (type == "box") return SceneObject::CreateBox(name, 1, 1, 1, color);
+      if (type == "cube") return SceneObject::CreateCube(name, 1, color);
+      if (type == "sphere") return SceneObject::CreateSphere(name, 1, color);
+      if (type == "cylinder") return SceneObject::CreateCylinder(name, 0.5f, 1, color);
+      if (type == "pyramid") return SceneObject::CreatePyramid(name, 1, 1, color);
+      return SceneObject(name, std::make_shared<Mesh>(), {1, 1, 1}, color);
+    }();
+    if (type == "model") {
+      fs::path modelPath = fs::u8path(source);
+      if (modelPath.is_relative())
+        modelPath = path.parent_path() / modelPath;
+      std::error_code modelError;
+      if (!fs::is_regular_file(modelPath, modelError)) {
+        std::cerr << "Warning: missing model skipped: " << modelPath.u8string() << '\n';
+        warnings += "Missing model skipped: " + modelPath.u8string() + "\n";
+        continue;
+      }
+      std::string importError;
+      obj = SceneObject::LoadModel(name, modelPath, importError);
+      if (!importError.empty()) {
+        std::cerr << "Warning: model skipped: " << modelPath.u8string() << ": " << importError << '\n';
+        warnings += "Model skipped: " + modelPath.u8string() + ": " + importError + "\n";
+        continue;
+      }
+    } else if (type != "box" && type != "cube" && type != "sphere" &&
+               type != "cylinder" && type != "pyramid") {
+      warnings += "Unknown object skipped: " + name + "\n";
+      continue;
+    }
+    obj.setSize(s.x, s.y, s.z).setPosition(p).setRotation(r);
+    if (overrideColor)
+      obj.setColor(color);
+    obj.setLight(light);
+    loaded.push_back(std::move(obj));
+  }
+  scene = std::move(loaded);
+  ctx.light.yaw = yaw;
+  ctx.light.pitch = pitch;
+  ctx.light.distance = lightDistance;
+  ctx.light.power = power;
+  ctx.camera.yaw = cameraYaw;
+  ctx.camera.pitch = cameraPitch;
+  ctx.camera.distance = cameraDistance;
+  FOV_degrees = fov;
+  background_color = bg;
+  ctx.showGrid = grid;
+  ctx.showOutlines = outlines;
+  ctx.shadowMapDirty = true;
+  ctx.sceneColorDirty = true;
+  error = std::move(warnings);
+  return true;
+}
+
 bool saveScreenshot(const std::vector<int> &buffer, std::string &detail) {
   const fs::path folder = picturesFolder();
   if (folder.empty()) {
@@ -2142,6 +2272,11 @@ int main() {
   using RenderSettings = std::tuple<float, float, float, float, float, int, bool, bool>;
   RenderSettings lastSettings{};
   std::string screenshotStatus, screenshotDetail;
+  std::string sceneStatus, sceneDetail;
+  fs::path currentScenePath = fs::current_path() / "PuShadow.autosave.scene";
+  bool autosaveEnabled = false;
+  int autosaveMinutes = 5;
+  auto lastAutosave = std::chrono::steady_clock::now();
 
   while (true) {
     // still imgui
@@ -2162,13 +2297,46 @@ int main() {
       ImGui::Text("FPS: %.1f", io.Framerate);
       ImGui::SameLine();
       ImGui::Text("Press H to hide this menu.");
-      if (ImGui::Button("Screenshot", ImVec2(-1.0f, 0))) {
+      float halfBtnWidth =
+          (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) *
+          0.5f;
+      if (ImGui::Button("Screenshot", ImVec2(halfBtnWidth, 0))) {
         screenshot = true;
       }
-      if (!screenshotStatus.empty()) {
-        ImGui::TextUnformatted(screenshotStatus.c_str());
-        if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s", screenshotDetail.c_str());
+      ImGui::SameLine();
+      if (ImGui::Button("Save Scene", ImVec2(halfBtnWidth, 0))) {
+        const char *patterns[] = {"*.scene"};
+        const char *selectedPath = tinyfd_saveFileDialog("Save scene", currentScenePath.u8string().c_str(), 1,
+                                                         patterns, "PuShadow scene");
+        if (selectedPath) {
+          currentScenePath = fs::u8path(selectedPath);
+          const bool saved = saveScene(currentScenePath, scene, ctx, sceneDetail);
+          sceneStatus = saved ? "Scene saved" : "Scene save failed";
+          if (saved) lastAutosave = std::chrono::steady_clock::now();
+        }
+      }
+      if (ImGui::Button("Open Scene", ImVec2(halfBtnWidth, 0))) {
+        const char *patterns[] = {"*.scene"};
+        const char *selectedPath = tinyfd_openFileDialog("Open scene", currentScenePath.u8string().c_str(),
+                                                         1, patterns, "PuShadow scene", 0);
+        if (selectedPath) {
+          currentScenePath = fs::u8path(selectedPath);
+          if (loadScene(currentScenePath, scene, ctx, sceneDetail)) {
+            sceneStatus = "Scene loaded";
+            editor.selected.clear();
+          } else sceneStatus = "Scene load failed";
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::Button(autosaveEnabled ? "Autosave: On" : "Autosave: Off", ImVec2(halfBtnWidth, 0))) {
+        autosaveEnabled = !autosaveEnabled;
+        if (autosaveEnabled)
+          lastAutosave = std::chrono::steady_clock::now();
+      }
+      ImGui::SliderInt("Autosave interval (minutes)", &autosaveMinutes, 1, 60);
+      if (!sceneStatus.empty()) {
+        ImGui::TextUnformatted(sceneStatus.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", sceneDetail.c_str());
       }
       ImGui::SliderFloat("Light Power", &ctx.light.power, 0.2f, 2.5f);
       if (ImGui::SliderInt("Material gloss", &specularExponent, 1, 256)) {
@@ -2193,10 +2361,6 @@ int main() {
       ImGui::Checkbox("Show Grid", &ctx.showGrid);
       ImGui::SameLine();
       ImGui::Checkbox("Show Outlines", &ctx.showOutlines);
-
-      float halfBtnWidth =
-          (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) *
-          0.5f;
 
       if (ImGui::Button("+ Box", ImVec2(halfBtnWidth, 0))) {
         std::string name = "Box #" + std::to_string(spawnCounter++);
@@ -2594,6 +2758,17 @@ int main() {
     int state = mfb_update_ex(window, frame, WIDTH, HEIGHT);
     if (state < 0 || !mfb_wait_sync(window))
       break;
+    if (autosaveEnabled && std::chrono::steady_clock::now() - lastAutosave >=
+                               std::chrono::minutes(autosaveMinutes)) {
+      if (saveScene(currentScenePath, scene, ctx, sceneDetail)) {
+        sceneStatus = "Autosaved";
+        lastAutosave = std::chrono::steady_clock::now();
+      } else {
+        sceneStatus = "Autosave failed";
+        std::cerr << "Warning: autosave failed: " << sceneDetail << '\n';
+        lastAutosave = std::chrono::steady_clock::now();
+      }
+    }
   }
   ImGui::DestroyContext();
   return 0;

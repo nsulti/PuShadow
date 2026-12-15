@@ -55,6 +55,8 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 >
 > `UI Panel` — Spawn objects, duplicate or delete the selection, import 3D models with **+ Model**, tweak lighting, material gloss, and FOV, toggle Grid/Outlines, and export clean PNG screenshots to your system’s **Pictures** folder (hover over the save status to see the full path). **Material gloss** changes the sharpness of specular highlights. It does not add material transparency or refraction.
 >
+> **Scene save and load.** Use **Save Scene** to write the current objects and scene settings to a `.scene` file, or **Open Scene** to load one. Scene files include object transforms, lighting, camera position, field of view, background color, and Grid/Outlines visibility. **Autosave** is off by default. Toggle it on to save to the current scene file at the selected interval, from 1 to 60 minutes, with 5 minutes as the default. Before choosing a scene file, autosave uses `PuShadow.autosave.scene` in the app’s current working directory.
+>
 ### Supported model formats
 
 | Format | Imported surface data |

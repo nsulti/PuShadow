@@ -9,7 +9,7 @@ The project features dynamic 3D rotations, perspective projection, scanline rast
 ### ✨ Features / Возможности
 
 1. **Pure Software Rasterization**: Custom implementation of *Bresenham's line algorithm* for wireframes and polygon edge profiling.
-2. **Advanced Blinn-Phong Shading**: Real-time computation of vertex and face normals to calculate realistic specular highlights (`shiny = 128.0f`) and diffuse light attenuation.
+2. **Advanced Blinn-Phong Shading**: Real-time computation of vertex and face normals to calculate specular highlights and diffuse light attenuation. The **Material gloss** slider adjusts highlight sharpness from broad to tight (range `1`–`256`, default `128`).
 3. **Custom Linear Algebra Pipeline**: Built-in 3D vector maths (`Vector3D` cross products, normalization, dot products) and a 4x4 Matrix operations system (`Matrix_4x4`) for scalable PVM (Projection-View-Model) transformations.
 4. **Interactive Scene Editor (Dear ImGui)**: Spawn primitives (`Box`, `Cube`, `Sphere`, `Cylinder`, `Pyramid`), import 3D models with materials and textures via native OS file dialogs (`tinyfiledialogs`), adjust transforms/colors/FOV/sun angles, and toggle grid or outlines in real time.
 5. **Lightweight Framebuffer**: Utilizes `MiniFB` only as a fast, cross-platform bridge to display the image.
@@ -53,7 +53,7 @@ The rendering pipeline processes vectors mathematically in a strict linear seque
 >
 > `H` — Toggle **Scene Controls UI** menu (hide it for clean viewing).
 >
-> `UI Panel` — Spawn objects, duplicate or delete the selection, import 3D models with **+ Model**, tweak lighting/FOV, toggle Grid/Outlines, and export clean PNG screenshots to your system’s **Pictures** folder (hover over the save status to see the full path).
+> `UI Panel` — Spawn objects, duplicate or delete the selection, import 3D models with **+ Model**, tweak lighting, material gloss, and FOV, toggle Grid/Outlines, and export clean PNG screenshots to your system’s **Pictures** folder (hover over the save status to see the full path). **Material gloss** changes the sharpness of specular highlights. It does not add material transparency or refraction.
 >
 ### Supported model formats
 
@@ -160,7 +160,7 @@ const int WIDTH = 1280, HEIGHT = 960;  // internal framebuffer resolution. the r
 
 // lighting
 const float ambient = 0.3f;            // base brightness in shadows (0.0 = pitch black)
-const float shiny = 128.0f;            // specular highlight sharpness
+int specularExponent = 128;            // UI slider range: 1 to 256
 
 // quality vs speed
 const int SHADOW_MAP_SIZE = 1024;      // shadow map resolution. oof cpu its gonna hurt

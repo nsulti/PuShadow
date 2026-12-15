@@ -44,7 +44,7 @@ constexpr float pi = 3.1415926535f;
 float FOV_degrees = 90.0f;
 
 const float ambient = 0.3f;
-constexpr int shiny = 128;
+int specularExponent = 128;
 
 // изменяемые глобальные переменные
 // float multiplier = 0.5f; бывшие костыли, оставляю на память в честь моего
@@ -343,11 +343,28 @@ private:
     return {scale.x * center.x, scale.y * center.y, scale.z * center.z};
   }
 
+  void keepAboveGround() {
+    if (!mesh || mesh->vertices.empty())
+      return;
+
+    const Matrix_4x4 model = getModelMatrix();
+    float lowestY = (model * mesh->vertices.front()).y;
+    for (const auto &vertex : mesh->vertices)
+      lowestY = std::min(lowestY, (model * vertex).y);
+
+    if (lowestY < 0.0f) {
+      const float clearance = std::max(1e-5f, std::abs(lowestY) * 1e-6f);
+      position.y += clearance - lowestY;
+    }
+  }
+
 public:
   SceneObject(std::string objectName, std::shared_ptr<Mesh> objectMesh,
               Vector3D objectSize = {1, 1, 1}, int objectColor = 0x00AEFF)
       : name(std::move(objectName)), scale(objectSize),
-        mesh(std::move(objectMesh)), color(objectColor) {}
+        mesh(std::move(objectMesh)), color(objectColor) {
+    keepAboveGround();
+  }
 
   Matrix_4x4 getOrientation() const {
     return Matrix_4x4::RotationY(rotation.y) *
@@ -362,6 +379,12 @@ public:
     rotation.y = cosX > 1e-6f ? std::atan2(r.m[2], r.m[10])
                              : std::atan2(-r.m[8], r.m[0]);
     rotation.z = cosX > 1e-6f ? std::atan2(r.m[4], r.m[5]) : 0.0f;
+    keepAboveGround();
+  }
+
+  void setRotation(Vector3D value) {
+    rotation = value;
+    keepAboveGround();
   }
 
   Vector3D getCenter() const { return position + scaledMeshCenter(); }
@@ -383,14 +406,17 @@ public:
 
   SceneObject &setPosition(Vector3D pos) {
     position = pos;
+    keepAboveGround();
     return *this;
   }
   SceneObject &setSize(float w, float h, float d) {
     scale = {w, h, d};
+    keepAboveGround();
     return *this;
   }
   SceneObject &setSize(float s) {
     scale = {s, s, s};
+    keepAboveGround();
     return *this;
   }
 
@@ -411,7 +437,6 @@ public:
   }
 
   const std::string &getName() const { return name; }
-  Vector3D &getPositionRef() { return position; }
   const Mesh &getMesh() const { return *mesh; }
   int getColor() const { return color; }
   const SurfaceMaterial *getFaceMaterial(const Triangle &face) const {
@@ -423,7 +448,7 @@ public:
   bool usesMaterialColor() const { return !overrideMaterialColor; }
   Vector3D getPosition() const { return position; }
   Vector3D getScale() const { return scale; }
-  Vector3D &getRotationRef() { return rotation; }
+  Vector3D getRotation() const { return rotation; }
 
   static SceneObject CreateBox(const std::string &name, float w, float h,
                                float d, int color = 0x00AEFF) {
@@ -2146,6 +2171,11 @@ int main() {
           ImGui::SetTooltip("%s", screenshotDetail.c_str());
       }
       ImGui::SliderFloat("Light Power", &ctx.light.power, 0.2f, 2.5f);
+      if (ImGui::SliderInt("Material gloss", &specularExponent, 1, 256)) {
+        ctx.sceneColorDirty = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Controls highlight sharpness. Higher values make it tighter.");
       if (ImGui::SliderAngle("Sun Pitch", &ctx.light.pitch, 20.0f, 90.0f)) {
         ctx.shadowMapDirty = true;
       }
@@ -2261,12 +2291,13 @@ int main() {
           ctx.shadowMapDirty = true;
         }
 
-        Vector3D &rot = obj.getRotationRef();
+        const Vector3D rot = obj.getRotation();
         constexpr float degrees = 180.0f / pi;
         float angles[] = {rot.x * degrees, rot.y * degrees, rot.z * degrees};
         if (ImGui::DragFloat3("Rotation XYZ", angles, 0.1f, 0.0f, 0.0f, "%.2f deg")) {
           const Matrix_4x4 oldOrientation = obj.getOrientation();
-          rot = {angles[0] / degrees, angles[1] / degrees, angles[2] / degrees};
+          obj.setRotation({angles[0] / degrees, angles[1] / degrees,
+                           angles[2] / degrees});
           editor.applyRotation(scene, obj.getOrientation() * oldOrientation.rotationTranspose(),
                                active);
           ctx.shadowMapDirty = true;
@@ -2321,7 +2352,7 @@ int main() {
 
     bool paste = false;
     if (mfb_is_window_active(window) && !editor.interacting() &&
-        !io.WantCaptureKeyboard && !ImGui::IsAnyItemActive()) {
+        !ImGui::IsAnyItemActive()) {
       if (editor.editable(scene) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) {
         clipboard.clear();
         for (int index : editor.selected)
@@ -2455,8 +2486,7 @@ int main() {
             Vector3D toCamera = (camPos - world_verts[i]).normalize();
             Vector3D H = (toLight + toCamera).normalize();
             float specular = std::max(0.0f, normal.cosine(H));
-            for (int power = 1; power < shiny; power *= 2)
-              specular *= specular;
+            specular = std::pow(specular, specularExponent);
             finalLight += ctx.light.power * specular;
           }
           screen_verts[i].light = std::clamp(finalLight, 0.0f, 1.0f);

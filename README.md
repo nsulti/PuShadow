@@ -185,14 +185,13 @@ This project is licensed under the **GNU GPLv3** — free to fork, hack, break, 
 
 
 
-
-<img width="1260" height="952" alt="image_8cb9bb533d0535d2" src="https://github.com/user-attachments/assets/56c32f17-9fd3-46f3-8559-5a960d73947f" />
+<img width="1260" height="940" alt="image_aa78735439b80b15" src="https://github.com/user-attachments/assets/0a8591c9-8950-4a2f-9407-fa37429a953c" />
 
 #### Empty scene
 
-<img width="1208" height="932" alt="image_8fe35ca2b8bc2bb3" src="https://github.com/user-attachments/assets/67e354eb-7435-4f0b-8f82-5f4a8696a0d2" />
+<img width="1266" height="950" alt="image_9cd871eda84eb109" src="https://github.com/user-attachments/assets/c3b2195f-de3c-4887-8c8f-aa2b37a27eb9" />
 
-#### Pusheen, outline, no render screenshot
+#### Pusheen, no outline, no render screenshot
 
 <img width="1280" height="960" alt="render_20261214_173431_412" src="https://github.com/user-attachments/assets/6de0e667-d173-4d55-9f23-4854e9e4b227" />
 
